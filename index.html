@@ -5746,9 +5746,13 @@ EXP YYYYMMDD 까지</textarea></div>
       <!-- v1.9.786: 마감자료 (거래명세서·마감서) — 다중 첨부 -->
       <div class="fg" style="margin-top:10px">
         <label>📑 마감자료 <span style="color:var(--gray-400);font-weight:400">(거래명세서·마감서 등 · 여러 파일 가능)</span><span id="o-closing-status-badge" style="display:none;font-size:10.5px;font-weight:800;padding:2px 9px;border-radius:999px;margin-left:6px"></span></label>
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
-          <input type="file" id="o-closing-docs-input" accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.xlsx,.xls,.csv,.docx,.doc,.hwp" multiple onchange="handleOrderClosingDocs(this)" style="flex:1">
-          <span style="font-size:10.5px;color:var(--gray-400)">PDF · 이미지 · 엑셀 · 워드 등 (15MB 이하)</span>
+        <!-- v2.3.960: 끌어다 놓기 — 마감서 팝업과 같은 공용 dropzone -->
+        <div data-dropzone="handleOrderClosingDocs" style="border:1.5px dashed #cbd5e1;border-radius:10px;padding:10px 12px;background:#f8fafc;transition:border-color .12s,background .12s;margin-bottom:6px">
+          <div style="display:flex;align-items:center;gap:8px">
+            <input type="file" id="o-closing-docs-input" accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.xlsx,.xls,.csv,.docx,.doc,.hwp" multiple onchange="handleOrderClosingDocs(this)" style="flex:1">
+            <span style="font-size:10.5px;color:var(--gray-400)">PDF · 이미지 · 엑셀 · 워드 등 (15MB 이하)</span>
+          </div>
+          <div style="font-size:11px;color:#94a3b8;margin-top:6px;text-align:center;pointer-events:none">⬇ 파일을 여기로 끌어다 놓아도 첨부됩니다</div>
         </div>
         <div id="o-closing-docs-list" style="display:flex;flex-direction:column;gap:5px"></div>
       </div>
@@ -6461,7 +6465,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.959';
+const ERP_VERSION = 'v2.3.960';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -18655,6 +18659,66 @@ function _setSavingOverlayText(title, desc){
   const t=document.getElementById('saving-overlay-title'); if(t && title) t.innerHTML=title;
   const d=document.getElementById('saving-overlay-desc'); if(d && desc) d.innerHTML=desc;
 }
+
+/* ═══ v2.3.960: 파일 끌어다 놓기 (공용) ═══
+   `data-dropzone="<핸들러 이름>"` 을 요소에 달면 거기에 파일을 떨어뜨렸을 때 그 핸들러를 부른다.
+   핸들러는 <input type=file> 의 onchange 가 받는 것과 같은 모양({files, value})을 받는다 —
+   그래서 **클릭해서 고르는 길과 끌어다 놓는 길이 같은 함수 한 곳**으로 모인다.
+   ⚠️ 리스너를 문서에 하나만 단다. 팝업(마감서 모달)처럼 나중에 만들어지는 요소에도 그대로 먹고,
+      화면마다 따로 달다 보면 어딘가 빠뜨린다(첨부 버튼이 10곳에 흩어져 생긴 사고와 같은 종류).
+   ⚠️ 'Files' 가 들어 있는 드래그에만 관여한다 — 칸반 카드처럼 요소를 끄는 드래그는 건드리지 않는다. */
+(function _dropZoneInit(){
+  if (window.__dropZoneInit) return; window.__dropZoneInit = true;
+  const zoneOf = t => (t && t.closest) ? t.closest('[data-dropzone]') : null;
+  const hasFiles = e => {
+    const d = e.dataTransfer; if (!d || !d.types) return false;
+    try { return Array.prototype.indexOf.call(d.types, 'Files') >= 0; } catch(_) { return false; }
+  };
+  let onZone = null;
+  const paint = (z, on) => {
+    if (!z) return;
+    if (on) {
+      if (z.dataset.dzBorder == null) { z.dataset.dzBorder = z.style.borderColor || ''; z.dataset.dzBg = z.style.background || ''; }
+      z.style.borderColor = '#0f766e'; z.style.background = '#ecfdf5';
+    } else {
+      if (z.dataset.dzBorder != null) { z.style.borderColor = z.dataset.dzBorder; z.style.background = z.dataset.dzBg; delete z.dataset.dzBorder; delete z.dataset.dzBg; }
+    }
+  };
+  document.addEventListener('dragover', function(e){
+    const z = zoneOf(e.target);
+    if (!z || !hasFiles(e)) return;
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = 'copy'; } catch(_){}
+    if (onZone !== z) { paint(onZone, false); onZone = z; paint(z, true); }
+  }, true);
+  document.addEventListener('dragleave', function(e){
+    const z = zoneOf(e.target);
+    if (z && z === onZone && !z.contains(e.relatedTarget)) { paint(z, false); onZone = null; }
+  }, true);
+  document.addEventListener('drop', function(e){
+    const z = zoneOf(e.target);
+    if (!z || !hasFiles(e)) return;
+    e.preventDefault(); e.stopPropagation();
+    paint(z, false); onZone = null;
+    const files = (e.dataTransfer && e.dataTransfer.files) ? e.dataTransfer.files : null;
+    if (!files || !files.length) return;
+    // 이름으로 찾는다(이 파일의 최상위 function 선언은 window 속성이 된다).
+    // ⚠️ 못 찾으면 **조용히 넘어가지 않는다** — 사용자는 '끌어다 놨는데 아무 일도 없다' 로 본다.
+    const nm = z.getAttribute('data-dropzone');
+    const fn = window[nm] || (typeof globalThis !== 'undefined' ? globalThis[nm] : null);
+    if (typeof fn !== 'function') {
+      console.warn('[dropzone] 핸들러 없음:', nm);
+      try { showNotif('⚠️ 첨부 처리기를 찾지 못했습니다 — 파일 선택 버튼으로 올려 주세요', 'warning'); } catch(_){}
+      return;
+    }
+    fn({ files: files, value: '' });
+  }, true);
+  // 영역 밖에 떨어뜨렸을 때 브라우저가 그 파일을 열어 **작업하던 화면이 통째로 날아가는 것**을 막는다
+  document.addEventListener('dragover', function(e){ if (hasFiles(e)) e.preventDefault(); });
+  document.addEventListener('drop', function(e){ if (hasFiles(e) && !zoneOf(e.target)) e.preventDefault(); });
+})();
+const _DZ_BOX = 'border:1.5px dashed #cbd5e1;border-radius:10px;padding:10px 12px;background:#f8fafc;transition:border-color .12s,background .12s';
+const _DZ_HINT = 'font-size:11px;color:#94a3b8;margin-top:6px;text-align:center;pointer-events:none';
 function _hideSavingOverlay(){ const e=document.getElementById('saving-overlay'); if(e) e.remove(); }
 
 // v2.3.407: 수동 주문 입력 — 로켓그로스 등 주문상세 미제공 몰을 월말에 하나씩 입력
@@ -35972,25 +36036,47 @@ async function viewOrderQuoteDoc(idx) {
 function handleOrderClosingDocs(input) {
   const files = input.files;
   if (!files || !files.length) return;
+  // v2.3.960: 여기는 서버 저장을 하지 않고 메모리에만 담는다(저장은 발주서 [저장] 때).
+  //   그래서 작은 파일은 즉시 목록에 뜨지만 **큰 파일은 읽는 동안 조용하다** → 마감서 팝업과
+  //   같은 오버레이를 쓰되 **0.25초 뒤에만** 띄운다(금방 끝나면 창이 깜빡이지 않는다).
+  const ok = [];
   Array.from(files).forEach(f => {
-    if (f.size > 15 * 1024 * 1024) {
-      showNotif('⚠️ 15MB 이상 파일은 업로드 불가: ' + f.name, 'warning');
-      return;
-    }
+    if (f.size > 15 * 1024 * 1024) { showNotif('⚠️ 15MB 이상 파일은 업로드 불가: ' + f.name, 'warning'); return; }
+    ok.push(f);
+  });
+  input.value = '';  // 같은 파일 재선택 가능하도록 초기화
+  if (!ok.length) return;
+
+  const total = ok.length;
+  const sfx = total > 1 ? (' (' + total + '개)') : '';
+  let shown = false, pending = total, added = 0, read = 0;
+  const timer = setTimeout(function(){
+    shown = true;
+    try { _showSavingOverlay('마감자료 읽는 중입니다' + sfx, '파일을 읽고 있습니다. 잠시만 기다려 주세요.<br>목록에 추가된 뒤 발주서를 저장해야 보관됩니다.'); } catch(_){}
+  }, 250);
+  const step = function(){
+    read++;
+    if (shown && total > 1) { try { _setSavingOverlayText('마감자료 읽는 중입니다 (' + Math.min(read, total) + '/' + total + ')'); } catch(_){} }
+    if (pending > 0) return;
+    clearTimeout(timer);
+    if (shown) { try { _hideSavingOverlay(); } catch(_){} }
+    renderOrderClosingDocsList();
+    if (added > 0) showNotif('📑 마감자료 ' + added + '개 추가 — 발주서를 저장해야 보관됩니다', 'success');
+  };
+  ok.forEach(f => {
     const reader = new FileReader();
     reader.onload = (e) => {
-      _orderClosingDocs.push({
-        name: f.name,
-        data: e.target.result,
-        type: f.type,
-        size: f.size,
-        addedAt: Date.now()
-      });
-      renderOrderClosingDocsList();
+      _orderClosingDocs.push({ name: f.name, data: e.target.result, type: f.type, size: f.size, addedAt: Date.now() });
+      added++; pending--;
+      renderOrderClosingDocsList();   // 한 개씩 바로 보이게
+      step();
+    };
+    reader.onerror = () => {
+      try { showNotif('⚠️ 파일을 읽지 못했습니다: ' + f.name, 'warning'); } catch(_){}
+      pending--; step();
     };
     reader.readAsDataURL(f);
   });
-  input.value = '';  // 같은 파일 재선택 가능하도록 초기화
 }
 
 function renderOrderClosingDocsList() {
@@ -36098,9 +36184,13 @@ function openClosingDocsModal(orderId) {
     + '<div style="padding:16px 18px">'
     + '<div style="font-size:13px;font-weight:700;color:#334155">' + String(sub).replace(/</g,'&lt;') + '</div>'
     + '<div style="font-size:11.5px;color:#94a3b8;margin-bottom:13px">' + String(itemNm).replace(/</g,'&lt;') + '</div>'
-    + '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">'
+    // v2.3.960: 끌어다 놓기 영역 — 클릭해서 고르는 길과 같은 핸들러로 모인다
+    + '<div data-dropzone="handleClosingModalUpload" style="' + _DZ_BOX + ';margin-bottom:10px">'
+    + '<div style="display:flex;align-items:center;gap:8px">'
     + '<input type="file" id="closing-modal-input" accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.xlsx,.xls,.csv,.docx,.doc,.hwp" multiple onchange="handleClosingModalUpload(this)" style="flex:1;font-size:12px">'
     + '<span style="font-size:10px;color:#94a3b8;flex-shrink:0">15MB 이하</span>'
+    + '</div>'
+    + '<div style="' + _DZ_HINT + '">⬇ 파일을 여기로 끌어다 놓아도 첨부됩니다</div>'
     + '</div>'
     + '<div id="closing-modal-list" style="display:flex;flex-direction:column;gap:6px"></div>'
     + '</div>'
