@@ -294,10 +294,21 @@ function openIgPlan(id) {
     + _igPlanActionsHtml(isNew, d) + '</div>'
     + '</div>';
   document.body.appendChild(ov);
+  /* ⚠️ 수정 대상 id 는 **열려 있는 창 자신**이 들고 있는다.
+     전역(window._IG.sel)에 두면 저장 후 창이 닫히며 비워져, 다음 저장이 '수정' 이 아니라
+     **새 기획안 생성**으로 떨어진다. CLAUDE.md "'수정 대상 없음 → 신규' 폴스루는 사고다" 와 같은 함정.
+     전역은 화면 표시용으로만 남긴다. */
+  ov.dataset.planId = isNew ? '' : String(d.id);
   window._IG.sel = isNew ? null : String(d.id);
   setTimeout(() => { const t = document.getElementById('ig-p-title'); if (t) t.focus(); }, 60);
 }
 function closeIgPlan() { const e = document.getElementById('ig-plan-overlay'); if (e) e.remove(); window._IG.sel = null; }
+/* 저장·삭제가 쓰는 유일한 id 출처. 창이 없으면 null — 그 경우 아무것도 만들지 않는다. */
+function _igEditingId() {
+  const ov = document.getElementById('ig-plan-overlay');
+  if (!ov) return null;
+  return (ov.dataset && ov.dataset.planId) ? String(ov.dataset.planId) : '';
+}
 
 function _igPlanActionsHtml(isNew, d) {
   const btn = (txt, fn, style) => '<button type="button" onclick="' + fn + '" style="padding:9px 16px;border-radius:8px;'
@@ -330,9 +341,10 @@ function _igPlanCollect() {
 
 async function _igPlanSave(nextStatus, note) {
   if (typeof requireWrite === 'function' && !requireWrite()) return;
+  const id = _igEditingId();
+  if (id === null) { showNotif('저장할 기획안 창이 열려 있지 않습니다', 'warning'); return; }
   const f = _igPlanCollect();
   if (!f.title) { alert('기획 제목을 입력하세요'); return; }
-  const id = window._IG.sel;
   const me = _igMe();
   const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
 
@@ -381,7 +393,7 @@ function _igPlanReject() {
 
 async function _igPlanDelete() {
   if (typeof requireWrite === 'function' && !requireWrite()) return;
-  const id = window._IG.sel;
+  const id = _igEditingId();
   if (!id) return;
   const p = window._IG.plans.find(x => x && String(x.id) === String(id));
   if (!confirm('이 기획안을 삭제하시겠습니까?\n\n' + ((p && p.title) || '') + '\n되돌릴 수 없습니다.')) return;
