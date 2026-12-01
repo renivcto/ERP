@@ -277,7 +277,11 @@ function openIgPlan(id) {
     + fld('대상 제품', '<input id="ig-p-product" style="' + inp + '" value="' + _igEsc(d.product || '') + '" placeholder="예: 나드 엑소좀 글로우샷 세럼 30ml">')
     + fld('핵심 기획 방향', '<textarea id="ig-p-brief" style="' + inp + ';min-height:72px;resize:vertical" placeholder="타겟 피부 고민, 시즌, 강조할 소구점(성분/효능), 레퍼런스 등">' + _igEsc(d.brief || '') + '</textarea>')
     + '<div style="border-top:1px solid #f1f5f9;margin:14px 0 12px;padding-top:12px">'
-    + '<div style="font-size:12px;font-weight:800;color:#be185d;margin-bottom:9px">✍️ 카피 · 비주얼 <span style="color:#94a3b8;font-weight:500">(다음 단계에서 AI가 채웁니다 — 지금은 직접 써도 됩니다)</span></div>'
+    + '<div style="display:flex;align-items:center;gap:9px;margin-bottom:9px">'
+    + '<span style="font-size:12px;font-weight:800;color:#be185d">✍️ 카피 · 비주얼</span>'
+    + '<button type="button" id="ig-ai-btn" onclick="_igAiRequest()" style="margin-left:auto;background:linear-gradient(135deg,#be185d,#7c3aed);color:#fff;border:none;padding:7px 14px;border-radius:8px;font-size:12px;font-weight:800;cursor:pointer">✨ AI 초안 생성</button>'
+    + '</div>'
+    + '<div id="ig-ai-panel"></div>'
     + fld('후킹 문구', '<input id="ig-p-hook" style="' + inp + '" value="' + _igEsc(d.hook || '') + '" placeholder="첫 줄에서 멈추게 하는 한 문장">')
     + fld('본문 캡션', '<textarea id="ig-p-caption" style="' + inp + ';min-height:100px;resize:vertical">' + _igEsc(d.caption || '') + '</textarea>')
     + fld('해시태그', '<textarea id="ig-p-tags" style="' + inp + ';min-height:48px;resize:vertical" placeholder="#스킨케어 #속건조">' + _igEsc(d.hashtags || '') + '</textarea>')
@@ -300,9 +304,15 @@ function openIgPlan(id) {
      전역은 화면 표시용으로만 남긴다. */
   ov.dataset.planId = isNew ? '' : String(d.id);
   window._IG.sel = isNew ? null : String(d.id);
+  _igAiPaint(d);
+  _igAiPollStart();
   setTimeout(() => { const t = document.getElementById('ig-p-title'); if (t) t.focus(); }, 60);
 }
-function closeIgPlan() { const e = document.getElementById('ig-plan-overlay'); if (e) e.remove(); window._IG.sel = null; }
+function closeIgPlan() {
+  _igAiPollStop();
+  const e = document.getElementById('ig-plan-overlay'); if (e) e.remove();
+  window._IG.sel = null;
+}
 /* 저장·삭제가 쓰는 유일한 id 출처. 창이 없으면 null — 그 경우 아무것도 만들지 않는다. */
 function _igEditingId() {
   const ov = document.getElementById('ig-plan-overlay');
@@ -403,6 +413,209 @@ async function _igPlanDelete() {
     closeIgPlan(); _igPaintBody();
     showNotif('🗑 삭제했습니다', 'success');
   } catch (e) { alert('삭제 실패: ' + ((e && e.message) || e)); }
+}
+
+/* ── 1-b) AI 초안 생성 ────────────────────────────────────────────────
+   ⚠️ LLM 호출은 **서버가 한다.** 브라우저는 기획안에 '해 달라' 고 적고 결과를 기다릴 뿐이다
+      (API 키를 공개 저장소에 둘 수 없다 — 푸시 아웃박스와 같은 구조).
+   기획안 레코드의 ai 필드:
+     { status:'idle'|'queued'|'running'|'done'|'error', n, requestedAt, requestedBy,
+       input:{...}, result:[{hook,caption,hashtags,visual}], error, doneAt, model }
+   ------------------------------------------------------------------- */
+const IG_AI_VARIANTS = 3;        // 몇 개 안을 받을지
+const IG_AI_POLL_MS = 5000;      // 결과 확인 주기
+const IG_AI_GIVEUP_MS = 4 * 60 * 1000;
+
+function _igPlanById(id) {
+  return (window._IG.plans || []).find(x => x && String(x.id) === String(id)) || null;
+}
+
+function _igAiPaint(plan) {
+  const el = document.getElementById('ig-ai-panel');
+  if (!el) return;
+  const btn = document.getElementById('ig-ai-btn');
+  const ai = (plan && plan.ai) || null;
+  const st = ai && ai.status;
+
+  if (btn) {
+    const busy = (st === 'queued' || st === 'running');
+    btn.disabled = !!busy;
+    btn.style.opacity = busy ? '.55' : '1';
+    btn.style.cursor = busy ? 'default' : 'pointer';
+    btn.textContent = busy ? '✨ 생성 중…' : ((ai && ai.result && ai.result.length) ? '✨ 다시 생성' : '✨ AI 초안 생성');
+  }
+
+  if (!ai || st === 'idle') {
+    el.innerHTML = '<div style="background:#fdf4ff;border:1px solid #f5d0fe;border-radius:9px;padding:10px 12px;'
+      + 'font-size:11.5px;color:#86198f;line-height:1.65;margin-bottom:11px">'
+      + '위의 <b>대상 제품</b>과 <b>핵심 기획 방향</b>을 적고 <b>✨ AI 초안 생성</b>을 누르면, '
+      + '설정 탭의 톤앤매너·금칙어를 지켜 후킹 문구 · 캡션 · 해시태그 · 비주얼 디렉팅을 '
+      + IG_AI_VARIANTS + '안 만들어 줍니다. 마음에 드는 안을 눌러 채운 뒤 고쳐 쓰세요.</div>';
+    return;
+  }
+
+  if (st === 'queued' || st === 'running') {
+    const waited = ai.requestedAt ? Math.max(0, Math.round((Date.now() - ai.requestedAt) / 1000)) : 0;
+    const late = waited > 150;
+    el.innerHTML = '<div style="background:#fdf4ff;border:1px solid #f5d0fe;border-radius:9px;padding:13px 14px;margin-bottom:11px;display:flex;align-items:center;gap:11px">'
+      + '<div style="width:22px;height:22px;border:3px solid #f5d0fe;border-top-color:#a21caf;border-radius:50%;animation:_spin .8s linear infinite;flex-shrink:0"></div>'
+      + '<div style="flex:1;font-size:12px;color:#86198f;line-height:1.6">'
+      + '<b>AI가 초안을 쓰고 있습니다</b> <span style="color:#c084fc">· ' + waited + '초</span>'
+      + '<div style="font-size:11px;color:#a855f7;margin-top:2px">'
+      + (late ? '평소보다 오래 걸립니다. <b>창을 닫아도 됩니다</b> — 나중에 다시 열면 결과가 보입니다.'
+              : '보통 1분 이내입니다. 창을 닫아도 작업은 계속됩니다.') + '</div></div>'
+      + '<button type="button" onclick="_igAiCancel()" style="background:#fff;border:1px solid #f5d0fe;color:#a21caf;padding:5px 11px;border-radius:7px;font-size:11px;font-weight:700;cursor:pointer;flex-shrink:0">취소</button>'
+      + '</div>';
+    return;
+  }
+
+  if (st === 'error') {
+    el.innerHTML = '<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:9px;padding:11px 13px;margin-bottom:11px;font-size:11.5px;color:#b91c1c;line-height:1.6">'
+      + '<b>초안을 만들지 못했습니다.</b><div style="margin-top:3px;color:#991b1b">' + _igEsc(ai.error || '원인 미상') + '</div>'
+      + '<div style="margin-top:6px;color:#64748b">직접 쓰셔도 되고, <b>✨ 다시 생성</b>을 눌러도 됩니다.</div></div>';
+    return;
+  }
+
+  const res = Array.isArray(ai.result) ? ai.result : [];
+  if (!res.length) {
+    el.innerHTML = '<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:9px;padding:11px 13px;margin-bottom:11px;font-size:11.5px;color:#854d0e">'
+      + '결과가 비어 있습니다. 다시 생성해 보세요.</div>';
+    return;
+  }
+  const cut = (v, n) => { const t = String(v == null ? '' : v); return _igEsc(t.slice(0, n)) + (t.length > n ? '…' : ''); };
+  el.innerHTML = '<div style="margin-bottom:11px">'
+    + '<div style="font-size:11.5px;color:#64748b;margin-bottom:7px">'
+    + 'AI 초안 ' + res.length + '안' + (ai.model ? ' <span style="color:#cbd5e1">· ' + _igEsc(ai.model) + '</span>' : '')
+    + ' — <b>쓸 안을 누르면 아래 칸이 채워집니다.</b> 채운 뒤 고쳐 쓰셔도 됩니다.</div>'
+    + res.map(function (r, i) {
+        return '<div style="border:1px solid #e9d5ff;border-radius:9px;padding:10px 12px;margin-bottom:7px;background:#fefcff">'
+          + '<div style="display:flex;align-items:flex-start;gap:9px">'
+          + '<div style="flex:1;min-width:0">'
+          + '<div style="font-size:12.5px;font-weight:800;color:#0f172a;line-height:1.5">' + _igEsc(r.hook || '') + '</div>'
+          + '<div style="font-size:11.5px;color:#475569;margin-top:4px;line-height:1.6;white-space:pre-wrap">' + cut(r.caption, 180) + '</div>'
+          + (r.hashtags ? '<div style="font-size:11px;color:#2563eb;margin-top:4px">' + _igEsc(r.hashtags) + '</div>' : '')
+          + (r.visual ? '<div style="font-size:11px;color:#86198f;margin-top:4px">🎬 ' + cut(r.visual, 120) + '</div>' : '')
+          + '</div>'
+          + '<button type="button" onclick="_igAiApply(' + i + ')" style="flex-shrink:0;background:#7c3aed;color:#fff;border:none;padding:7px 13px;border-radius:7px;font-size:11.5px;font-weight:800;cursor:pointer">이 안 쓰기</button>'
+          + '</div></div>';
+      }).join('')
+    + '</div>';
+}
+
+/* 폴링 — 창이 열려 있고 대기 중일 때만 돈다. 창을 닫으면 멈춘다. */
+function _igAiPollStart() {
+  _igAiPollStop();
+  const id = _igEditingId();
+  if (!id) return;
+  const p = _igPlanById(id);
+  const st = p && p.ai && p.ai.status;
+  if (st !== 'queued' && st !== 'running') return;
+  window._IG._pollFrom = Date.now();
+  window._IG._poll = setInterval(_igAiPollTick, IG_AI_POLL_MS);
+  _igAiPaint(p);
+}
+function _igAiPollStop() {
+  if (window._IG._poll) { clearInterval(window._IG._poll); window._IG._poll = null; }
+}
+async function _igAiPollTick() {
+  const id = _igEditingId();
+  if (!id) { _igAiPollStop(); return; }                 // 창이 닫혔다
+  if (Date.now() - (window._IG._pollFrom || 0) > IG_AI_GIVEUP_MS) { _igAiPollStop(); return; }
+  try {
+    const r = await _igReadDoc('igPlans', []);
+    const arr = Array.isArray(r.val) ? r.val : [];
+    window._IG.plans = arr;
+    const p = arr.find(x => x && String(x.id) === String(id));
+    const st = p && p.ai && p.ai.status;
+    _igAiPaint(p);
+    if (st !== 'queued' && st !== 'running') {
+      _igAiPollStop();
+      _igPaintBody();
+      if (st === 'done') showNotif('✨ AI 초안이 도착했습니다', 'success');
+      else if (st === 'error') showNotif('⚠️ AI 초안 생성 실패 — 창에서 사유를 확인하세요', 'warning');
+    }
+  } catch (e) { /* 일시적 네트워크 오류는 다음 주기에 다시 본다 */ }
+}
+
+async function _igAiRequest() {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  const f = _igPlanCollect();
+  if (!f.title) { alert('기획 제목을 먼저 입력하세요'); return; }
+  if (!f.product && !f.brief) { alert('대상 제품이나 핵심 기획 방향 중 하나는 적어야 합니다.\n무엇을 쓸지 알려 주셔야 초안을 만들 수 있습니다.'); return; }
+
+  const id = _igEditingId();
+  if (id === null) { showNotif('기획안 창이 열려 있지 않습니다', 'warning'); return; }
+  // 새 기획안이면 먼저 저장해 id 를 만든다 (서버가 읽을 수 있어야 하므로)
+  if (!id) {
+    await _igPlanSave();
+    showNotif('기획안을 먼저 저장했습니다 — 다시 열고 ✨ AI 초안 생성을 눌러 주세요', 'info');
+    return;
+  }
+
+  const me = _igMe();
+  const cfg = window._IG.config || {};
+  const req = {
+    status: 'queued', n: IG_AI_VARIANTS,
+    requestedAt: Date.now(), requestedBy: me,
+    result: [], error: '',
+    // 서버가 그대로 쓸 입력 — 여기서 굳혀 두면 나중에 설정이 바뀌어도 이 요청의 조건은 남는다
+    input: {
+      title: f.title, product: f.product, brief: f.brief,
+      mediaType: f.mediaType, targetDate: f.targetDate,
+      brandTone: cfg.brandTone || '', hashtags: cfg.hashtags || '', ngWords: cfg.ngWords || ''
+    }
+  };
+  try {
+    const next = await _igMutateArr('igPlans', (arr) => {
+      const i = arr.findIndex(x => x && String(x.id) === String(id));
+      if (i < 0) throw new Error('기획안을 서버에서 찾지 못했습니다 — 새로고침 후 다시 시도해 주세요');
+      arr[i] = Object.assign({}, arr[i], f, { ai: req, updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' ') });
+      return arr;
+    });
+    window._IG.plans = next;
+    _igAiPaint(_igPlanById(id));
+    _igAiPollStart();
+    showNotif('✨ AI에 초안을 요청했습니다 — 보통 1분 이내', 'info');
+  } catch (e) {
+    alert('요청하지 못했습니다:\n' + ((e && e.message) || e));
+  }
+}
+
+async function _igAiCancel() {
+  const id = _igEditingId();
+  if (!id) return;
+  _igAiPollStop();
+  try {
+    const next = await _igMutateArr('igPlans', (arr) => {
+      const i = arr.findIndex(x => x && String(x.id) === String(id));
+      if (i < 0) return arr;
+      const ai = Object.assign({}, arr[i].ai || {}, { status: 'idle' });
+      arr[i] = Object.assign({}, arr[i], { ai: ai });
+      return arr;
+    });
+    window._IG.plans = next;
+    _igAiPaint(_igPlanById(id));
+    showNotif('요청을 취소했습니다', 'info');
+  } catch (e) { showNotif('취소 실패: ' + ((e && e.message) || e), 'warning'); }
+}
+
+/* 고른 안을 입력칸에 채운다. **덮어쓰기 전에 물어본다** — 사람이 쓴 것을 말없이 지우지 않는다. */
+function _igAiApply(idx) {
+  const id = _igEditingId();
+  const p = id ? _igPlanById(id) : null;
+  const r = (p && p.ai && Array.isArray(p.ai.result)) ? p.ai.result[idx] : null;
+  if (!r) { showNotif('그 안을 찾지 못했습니다', 'warning'); return; }
+  const map = { 'ig-p-hook': r.hook, 'ig-p-caption': r.caption, 'ig-p-tags': r.hashtags, 'ig-p-visual': r.visual };
+  const filled = Object.keys(map).filter(function (k) {
+    const e = document.getElementById(k);
+    return e && String(e.value || '').trim();
+  });
+  if (filled.length && !confirm('이미 적어 둔 내용이 있습니다. 이 안으로 덮어쓸까요?\n\n(저장 전이라 [닫기] 로 나가면 원래대로 돌아갑니다)')) return;
+  Object.keys(map).forEach(function (k) {
+    const e = document.getElementById(k);
+    if (e && map[k] != null) e.value = String(map[k]);
+  });
+  showNotif('✍️ ' + (idx + 1) + '안을 채웠습니다 — 고쳐 쓰고 [저장] 하세요', 'success');
 }
 
 /* ── 2) 경쟁사 계정 ───────────────────────────────────────────────────── */
