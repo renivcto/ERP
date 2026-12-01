@@ -243,6 +243,57 @@ function _igPlansHtml() {
 }
 function _igFilter(k) { window._IG.filter = k; _igPaintBody(); }
 
+/* ── 대상 제품 ────────────────────────────────────────────────────────────
+   품목 마스터(DB.items 의 완제품)에서 고른다. 단, **값은 지금까지처럼 문자열**로
+   `#ig-p-product` 에 담는다 — 저장(_igPlanCollect)·AI 요청 쪽을 고칠 필요가 없고,
+   드롭다운에 없는 이름으로 저장된 예전 기획안도 그대로 살아난다.
+   목록에 없는 제품(신제품·경쟁사)을 막지 않으려고 '직접 입력' 을 남겨 둔다. */
+function _igFinishedProducts() {
+  const items = (window.DB && DB.items) || [];
+  const seen = {}, out = [];
+  items.forEach(i => {
+    if (!i || i.type !== '완제품') return;
+    const n = String(i.name || '').trim();
+    if (!n || seen[n]) return;
+    seen[n] = 1; out.push(n);
+  });
+  out.sort((a, b) => a.localeCompare(b, 'ko'));
+  return out;
+}
+
+function _igProductFieldHtml(cur, inp) {
+  cur = String(cur || '').trim();
+  const names = _igFinishedProducts();
+  if (!names.length) {
+    // 품목이 아직 안 올라왔다 → 막지 말고 입력칸으로 둔다.
+    return '<input id="ig-p-product" style="' + inp + '" value="' + _igEsc(cur) + '" placeholder="예: 나드 엑소좀 글로우샷 세럼 30ml">'
+      + '<div style="font-size:11px;color:#94a3b8;margin-top:4px">품목 목록을 아직 불러오지 못해 직접 입력합니다.</div>';
+  }
+  const known = !!cur && names.indexOf(cur) >= 0;
+  const custom = !!cur && !known;
+  const opts = '<option value="">— 제품 선택 —</option>'
+    + names.map(n => '<option value="' + _igEsc(n) + '"' + (known && n === cur ? ' selected' : '') + '>' + _igEsc(n) + '</option>').join('')
+    + '<option value="__custom__"' + (custom ? ' selected' : '') + '>✏️ 직접 입력…</option>';
+  return '<select id="ig-p-product-sel" onchange="_igProductPick()" style="' + inp + ';cursor:pointer;background:#fff">' + opts + '</select>'
+    + '<input id="ig-p-product" style="' + inp + ';margin-top:6px' + (custom ? '' : ';display:none')
+      + '" value="' + _igEsc(cur) + '" placeholder="제품명을 직접 적으세요">';
+}
+
+function _igProductPick() {
+  const sel = document.getElementById('ig-p-product-sel');
+  const txt = document.getElementById('ig-p-product');
+  if (!sel || !txt) return;
+  if (sel.value === '__custom__') {
+    // 목록에서 고른 이름이 남아 있으면 비워 준다 — 직접 쓰려고 고른 것이므로.
+    if (_igFinishedProducts().indexOf(String(txt.value || '').trim()) >= 0) txt.value = '';
+    txt.style.display = '';
+    txt.focus();
+  } else {
+    txt.style.display = 'none';
+    txt.value = sel.value;   // '— 제품 선택 —' 이면 '' → 비움
+  }
+}
+
 function openIgPlan(id) {
   const S = window._IG;
   const p = id ? S.plans.find(x => x && String(x.id) === String(id)) : null;
@@ -274,7 +325,7 @@ function openIgPlan(id) {
     + '<div>' + fld('게시 예정일', '<input id="ig-p-date" type="date" style="' + inp + '" value="' + _igEsc(d.targetDate || '') + '">') + '</div>'
     + '<div>' + fld('형식', '<select id="ig-p-media" style="' + inp + ';cursor:pointer;background:#fff">' + medOpts + '</select>') + '</div>'
     + '</div>'
-    + fld('대상 제품', '<input id="ig-p-product" style="' + inp + '" value="' + _igEsc(d.product || '') + '" placeholder="예: 나드 엑소좀 글로우샷 세럼 30ml">')
+    + fld('대상 제품', _igProductFieldHtml(d.product, inp))
     + fld('핵심 기획 방향', '<textarea id="ig-p-brief" style="' + inp + ';min-height:72px;resize:vertical" placeholder="타겟 피부 고민, 시즌, 강조할 소구점(성분/효능), 레퍼런스 등">' + _igEsc(d.brief || '') + '</textarea>')
     + '<div style="border-top:1px solid #f1f5f9;margin:14px 0 12px;padding-top:12px">'
     + '<div style="display:flex;align-items:center;gap:9px;margin-bottom:9px">'
