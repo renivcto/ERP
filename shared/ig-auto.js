@@ -974,8 +974,8 @@ function _igVoiceSectionHtml() {
     + fld('톤앤매너', '<textarea id="ig-c-tone" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:84px;resize:vertical">' + _igEsc(v.brandTone) + '</textarea>'
         + '<div style="display:flex;justify-content:flex-end;margin-top:6px">'
         + '<button type="button" id="ig-polish-btn"' + (window._IG._polishBusy ? ' disabled' : '') + ' onclick="_igVoicePolish()" style="'
-        + 'border:1px solid #e2e8f0;background:#fff;color:#475569;font-size:11.5px;font-weight:700;'
-        + 'padding:6px 12px;border-radius:8px;cursor:pointer">✨ AI 로 다듬기</button></div>'
+        + 'border:none;background:#be185d;color:#fff;font-size:11.5px;font-weight:800;'
+        + 'padding:7px 15px;border-radius:8px;cursor:pointer;box-shadow:0 1px 2px rgba(190,24,93,.25)">✨ AI 로 다듬기</button></div>'
         + '<div id="ig-polish-box">' + _igVoicePolishHtml() + '</div>')
     + fld((cur ? '해시태그' : '기본 해시태그'), '<textarea id="ig-c-tags" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:54px;resize:vertical">' + _igEsc(v.hashtags) + '</textarea>', (cur ? '(전체 해시태그와 합쳐지고 중복은 빠집니다)' : ''))
     + fld('쓰지 않을 표현', '<textarea id="ig-c-ng" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:54px;resize:vertical" placeholder="예: 최고, 1위, 즉각 효과, 완치 — 화장품법 위반 소지">' + _igEsc(v.ngWords) + '</textarea>',
