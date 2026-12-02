@@ -967,7 +967,9 @@ function _igVoiceSectionHtml() {
     ? '이 제품에만 더할 내용입니다. <b>전체 설정을 대체하지 않고 더해집니다.</b> 비워 두면 전체 설정만 적용됩니다.'
     : '모든 제품에 공통으로 적용됩니다. 제품별 탭에 적은 내용이 여기에 더해집니다.';
 
-  return '<div style="font-size:13px;font-weight:800;color:#0f172a;margin:18px 0 10px;padding-top:14px;border-top:1px solid #f1f5f9">'
+  return '<style>@keyframes igPolishBar{0%{left:-40%}100%{left:100%}}'
+      + '@keyframes igPolishDim{0%,100%{opacity:1}50%{opacity:.55}}</style>'
+    + '<div style="font-size:13px;font-weight:800;color:#0f172a;margin:18px 0 10px;padding-top:14px;border-top:1px solid #f1f5f9">'
       + '✍️ 브랜드 보이스 <span style="color:#94a3b8;font-weight:500;font-size:11.5px">(AI 카피 생성이 이 값을 씁니다 · 전부 선택 사항)</span></div>'
     + '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">' + bar + '</div>'
     + '<div style="background:#fdf2f8;border:1px solid #fbcfe8;border-radius:9px;padding:9px 12px;font-size:11.5px;color:#9d174d;line-height:1.7;margin-bottom:12px">' + note + '</div>'
@@ -975,12 +977,15 @@ function _igVoiceSectionHtml() {
         + '<div style="display:flex;justify-content:flex-end;margin-top:6px">'
         + '<button type="button" id="ig-polish-btn"' + (window._IG._polishBusy ? ' disabled' : '') + ' onclick="_igVoicePolish()" style="'
         + 'border:none;background:#be185d;color:#fff;font-size:11.5px;font-weight:800;'
-        + 'padding:7px 15px;border-radius:8px;cursor:pointer;box-shadow:0 1px 2px rgba(190,24,93,.25)">✨ AI 로 다듬기</button></div>'
-        + '<div id="ig-polish-box">' + _igVoicePolishHtml() + '</div>')
+        + 'padding:7px 15px;border-radius:8px;box-shadow:0 1px 2px rgba(190,24,93,.25);'
+        + (window._IG._polishBusy ? 'opacity:.65;cursor:default' : 'cursor:pointer') + '">'
+        + (window._IG._polishBusy ? '⏳ AI 로 다시 작성 중…' : '✨ AI 로 다듬기') + '</button></div>'
+        + '<div id="ig-polish-box">' + _igVoicePolishHtml() + '</div>'
+        + '<div id="ig-voice-prev">' + _igVoicePreviewHtml() + '</div>')
     + fld((cur ? '해시태그' : '기본 해시태그'), '<textarea id="ig-c-tags" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:54px;resize:vertical">' + _igEsc(v.hashtags) + '</textarea>', (cur ? '(전체 해시태그와 합쳐지고 중복은 빠집니다)' : ''))
     + fld('쓰지 않을 표현', '<textarea id="ig-c-ng" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:54px;resize:vertical" placeholder="예: 최고, 1위, 즉각 효과, 완치 — 화장품법 위반 소지">' + _igEsc(v.ngWords) + '</textarea>',
         (cur ? '(전체 금칙어는 그대로 지켜지고 여기에 더해집니다)' : '(광고 심의·표시광고법 대비)'))
-    + '<div id="ig-voice-prev">' + _igVoicePreviewHtml() + '</div>';
+    ;
 }
 
 /* ── ✍️ 톤앤매너 AI 다듬기 ─────────────────────────────────────────────
@@ -1088,8 +1093,21 @@ function _igVoicePolishUndo() {
 function _igVoicePolishPaint() {
   const h = document.getElementById('ig-polish-box');
   if (h) h.innerHTML = _igVoicePolishHtml();
+  const busy = !!window._IG._polishBusy;
   const b = document.getElementById('ig-polish-btn');
-  if (b) b.disabled = !!window._IG._polishBusy;
+  if (b) {
+    b.disabled = busy;
+    b.innerHTML = busy ? '⏳ AI 로 다시 작성 중…' : '✨ AI 로 다듬기';
+    b.style.opacity = busy ? '.65' : '';
+    b.style.cursor = busy ? 'default' : 'pointer';
+  }
+  // 다듬는 동안에는 톤앤매너 칸을 잠근다 — 지금 치면 결과가 덮어써 버린다
+  const t = document.getElementById('ig-c-tone');
+  if (t) {
+    t.readOnly = busy;
+    t.style.background = busy ? '#f8fafc' : '';
+    t.style.animation = busy ? 'igPolishDim 1.6s ease-in-out infinite' : '';
+  }
 }
 
 function _igVoicePolishHtml() {
@@ -1098,9 +1116,13 @@ function _igVoicePolishHtml() {
   const box = (bg, bd, fg, inner) => '<div style="background:' + bg + ';border:1px solid ' + bd + ';border-radius:9px;'
     + 'padding:8px 11px;font-size:11.5px;line-height:1.65;color:' + fg + ';margin-top:6px">' + inner + '</div>';
   if (S._polishBusy && p.tab === tab) {
-    return box('#f8fafc', '#e2e8f0', '#475569',
-      '⏳ 다듬는 중입니다 — 서버 워커가 1분마다 확인합니다 (보통 1분 이내). '
-      + '<button type="button" onclick="_igVoicePolishCancel()" style="border:none;background:none;color:#64748b;text-decoration:underline;cursor:pointer;font-size:11.5px;padding:0">기다리지 않기</button>');
+    const bar = '<div style="position:relative;height:4px;border-radius:999px;background:#fce7f3;overflow:hidden;margin:7px 0 6px">'
+      + '<div style="position:absolute;top:0;width:40%;height:100%;border-radius:999px;background:#be185d;animation:igPolishBar 1.1s linear infinite"></div></div>';
+    return box('#fdf2f8', '#fbcfe8', '#9d174d',
+      '<b>✨ AI 가 다시 작성하고 있어요…</b>' + bar
+      + '<span style="color:#be185d">' + _igEsc((p.raw || '').slice(0, 60)) + ((p.raw || '').length > 60 ? '…' : '') + '</span>'
+      + ' 를 톤앤매너 지시문으로 다듬는 중입니다. 보통 1분 이내에 끝납니다. '
+      + '<button type="button" onclick="_igVoicePolishCancel()" style="border:none;background:none;color:#9d174d;text-decoration:underline;cursor:pointer;font-size:11.5px;padding:0">기다리지 않기</button>');
   }
   if (p.tab === tab && p.state === 'error') {
     return box('#fef2f2', '#fecaca', '#b91c1c', '⚠️ 다듬지 못했습니다 — ' + _igEsc(p.err || '알 수 없는 오류'));
