@@ -24,7 +24,8 @@
 window._IG = window._IG || {
   plans: [], accounts: [], config: null,
   ts: 0, loadedAt: 0, loading: false,
-  tab: 'plans', sel: null, filter: 'all'
+  tab: 'plans', sel: null, filter: 'all',
+  voiceTab: '', cfgDraft: null
 };
 
 /* ── 상태 정의 — 라벨·색·다음 단계를 한 곳에서 (화면마다 따로 적지 않는다) ── */
@@ -111,6 +112,7 @@ async function _igSaveConfig(obj) {
 const IG_CONFIG_DEFAULT = {
   igUsername: '', igUserId: '', fbPageId: '',
   brandTone: '', hashtags: '', ngWords: '',
+  voices: [],
   approver: '', slackChannel: '',
   connected: false, connectedAt: 0
 };
@@ -266,8 +268,9 @@ function _igProductFieldHtml(cur, inp) {
   const names = _igFinishedProducts();
   if (!names.length) {
     // 품목이 아직 안 올라왔다 → 막지 말고 입력칸으로 둔다.
-    return '<input id="ig-p-product" style="' + inp + '" value="' + _igEsc(cur) + '" placeholder="예: 나드 엑소좀 글로우샷 세럼 30ml">'
-      + '<div style="font-size:11px;color:#94a3b8;margin-top:4px">품목 목록을 아직 불러오지 못해 직접 입력합니다.</div>';
+    return '<input id="ig-p-product" oninput="_igVoiceHintPaint()" style="' + inp + '" value="' + _igEsc(cur) + '" placeholder="예: 나드 엑소좀 글로우샷 세럼 30ml">'
+      + '<div style="font-size:11px;color:#94a3b8;margin-top:4px">품목 목록을 아직 불러오지 못해 직접 입력합니다.</div>'
+      + '<div id="ig-voice-hint" style="font-size:11px;margin-top:5px">' + _igVoiceHintHtml(cur) + '</div>';
   }
   const known = !!cur && names.indexOf(cur) >= 0;
   const custom = !!cur && !known;
@@ -275,8 +278,9 @@ function _igProductFieldHtml(cur, inp) {
     + names.map(n => '<option value="' + _igEsc(n) + '"' + (known && n === cur ? ' selected' : '') + '>' + _igEsc(n) + '</option>').join('')
     + '<option value="__custom__"' + (custom ? ' selected' : '') + '>✏️ 직접 입력…</option>';
   return '<select id="ig-p-product-sel" onchange="_igProductPick()" style="' + inp + ';cursor:pointer;background:#fff">' + opts + '</select>'
-    + '<input id="ig-p-product" style="' + inp + ';margin-top:6px' + (custom ? '' : ';display:none')
-      + '" value="' + _igEsc(cur) + '" placeholder="제품명을 직접 적으세요">';
+    + '<input id="ig-p-product" oninput="_igVoiceHintPaint()" style="' + inp + ';margin-top:6px' + (custom ? '' : ';display:none')
+      + '" value="' + _igEsc(cur) + '" placeholder="제품명을 직접 적으세요">'
+    + '<div id="ig-voice-hint" style="font-size:11px;margin-top:5px">' + _igVoiceHintHtml(cur) + '</div>';
 }
 
 function _igProductPick() {
@@ -292,6 +296,7 @@ function _igProductPick() {
     txt.style.display = 'none';
     txt.value = sel.value;   // '— 제품 선택 —' 이면 '' → 비움
   }
+  _igVoiceHintPaint();
 }
 
 function openIgPlan(id) {
@@ -605,6 +610,8 @@ async function _igAiRequest() {
 
   const me = _igMe();
   const cfg = window._IG.config || {};
+  // 전체(공통) + 제품별 브랜드 보이스를 **지금 합쳐 굳힌다**. 서버는 input 만 읽는다.
+  const vo = _igVoiceResolve(cfg, f.product);
   const req = {
     status: 'queued', n: IG_AI_VARIANTS,
     requestedAt: Date.now(), requestedBy: me,
@@ -613,7 +620,8 @@ async function _igAiRequest() {
     input: {
       title: f.title, product: f.product, brief: f.brief,
       mediaType: f.mediaType, targetDate: f.targetDate,
-      brandTone: cfg.brandTone || '', hashtags: cfg.hashtags || '', ngWords: cfg.ngWords || ''
+      brandTone: vo.brandTone, hashtags: vo.hashtags, ngWords: vo.ngWords,
+      voiceScope: vo.scope   // 기록용 — 어느 보이스가 걸렸는지 나중에 알 수 있게
     }
   };
   try {
@@ -740,9 +748,208 @@ async function _igAccountRemove(i) {
   } catch (e) { alert('삭제 실패: ' + ((e && e.message) || e)); }
 }
 
+/* ── 브랜드 보이스 — 전체(공통) + 제품별 탭 ─────────────────────────────
+   저장 모양
+     config.brandTone / hashtags / ngWords                       ← '전체' 탭.
+         **기존 키를 그대로 쓴다** = 지금까지 적어 둔 값이 그대로 전체 탭이 된다. 마이그레이션 없음.
+     config.voices = [{product, brandTone, hashtags, ngWords}]   ← 제품별. 셋 다 비우면 행을 지운다.
+   전부 선택 사항이다. 비어 있는 탭은 아무것도 보태지 않는다.
+
+   합치는 규칙 (_igVoiceResolve)
+     · 톤앤매너       전체 + 제품별을 이어 붙인다 (제품별이 전체를 대체하지 않는다)
+     · 해시태그       합치고 중복을 뺀다
+     · 쓰지 않을 표현 **반드시 합집합**. 제품별이 전체를 덮으면 전체 금칙어가 풀려
+                      광고 심의·표시광고법 위험이 생긴다. 덮어쓰기를 허용하지 말 것.
+
+   ⚠ 서버 워커(/srv/ig-agent/ig_copy.py)는 plan.ai.input 의 세 값만 읽는다.
+     합치기는 **요청하는 순간 브라우저에서** 끝내고 input 에 굳힌다
+     → 서버는 고칠 것이 없고, 나중에 설정을 바꿔도 그 요청의 조건은 그대로 남는다.           */
+
+function _igVoiceTabs(cfg) {
+  const out = [], seen = {};
+  _igFinishedProducts().forEach(function (n) { if (!seen[n]) { seen[n] = 1; out.push(n); } });
+  // 품목에서 빠진 제품(단종 등)이라도 적어 둔 내용이 있으면 탭을 남긴다 — 사람이 쓴 것을 숨기지 않는다
+  (((cfg || {}).voices) || []).forEach(function (v) {
+    const n = String((v && v.product) || '').trim();
+    if (n && !seen[n]) { seen[n] = 1; out.push(n); }
+  });
+  return out;
+}
+
+function _igVoiceOf(cfg, name) {
+  cfg = cfg || IG_CONFIG_DEFAULT;
+  if (!name) return { brandTone: cfg.brandTone || '', hashtags: cfg.hashtags || '', ngWords: cfg.ngWords || '' };
+  const v = (cfg.voices || []).filter(function (x) { return x && String(x.product || '').trim() === name; })[0];
+  return { brandTone: (v && v.brandTone) || '', hashtags: (v && v.hashtags) || '', ngWords: (v && v.ngWords) || '' };
+}
+
+function _igVoicePut(cfg, name, obj) {
+  const tone = String((obj && obj.brandTone) || '');
+  const tags = String((obj && obj.hashtags) || '');
+  const ng = String((obj && obj.ngWords) || '');
+  if (!name) { cfg.brandTone = tone; cfg.hashtags = tags; cfg.ngWords = ng; return cfg; }
+  const arr = Array.isArray(cfg.voices) ? cfg.voices.slice() : [];
+  const i = arr.findIndex(function (x) { return x && String(x.product || '').trim() === name; });
+  const row = { product: name, brandTone: tone, hashtags: tags, ngWords: ng };
+  const empty = !tone && !tags && !ng;
+  if (i >= 0) { if (empty) arr.splice(i, 1); else arr[i] = row; }
+  else if (!empty) arr.push(row);
+  cfg.voices = arr;
+  return cfg;
+}
+
+const _igVoiceFilled = (v) => !!(v && (v.brandTone || v.hashtags || v.ngWords));
+const _igVoiceTokens = (s, re) => String(s == null ? '' : s).split(re).map(t => t.trim()).filter(Boolean);
+
+function _igVoiceJoin(a, b, re, sep) {
+  const seen = {}, out = [];
+  _igVoiceTokens(a, re).concat(_igVoiceTokens(b, re)).forEach(function (t) {
+    const k = t.toLowerCase();
+    if (seen[k]) return;
+    seen[k] = 1; out.push(t);
+  });
+  return out.join(sep);
+}
+
+/* 기획안 하나에 실제로 적용될 값 */
+function _igVoiceResolve(cfg, product) {
+  cfg = cfg || IG_CONFIG_DEFAULT;
+  const base = _igVoiceOf(cfg, '');
+  const name = String(product || '').trim();
+  let hit = '';
+  if (name) {
+    // ⚠ 탭 목록(= 완제품 전부)이 아니라 **실제로 적어 둔 제품**에서만 찾는다.
+    //   안 그러면 아무것도 안 적은 제품도 '전체 + 제품명' 으로 보여 사람을 속인다.
+    const has = (cfg.voices || []).filter(v => _igVoiceFilled(v)).map(v => String((v && v.product) || '').trim()).filter(Boolean);
+    hit = has.filter(t => t === name)[0] || has.filter(t => t.toLowerCase() === name.toLowerCase())[0] || '';
+  }
+  const mine = hit ? _igVoiceOf(cfg, hit) : { brandTone: '', hashtags: '', ngWords: '' };
+  const tone = [];
+  if (base.brandTone) tone.push((hit && mine.brandTone) ? ('[공통] ' + base.brandTone) : base.brandTone);
+  if (mine.brandTone) tone.push('[' + hit + '] ' + mine.brandTone);
+  return {
+    brandTone: tone.join('\n'),
+    hashtags: _igVoiceJoin(base.hashtags, mine.hashtags, /[\s,]+/, ' '),
+    ngWords: _igVoiceJoin(base.ngWords, mine.ngWords, /[,\n]+/, ', '),
+    matched: hit,
+    scope: hit ? ('전체 + ' + hit) : '전체'
+  };
+}
+
+/* 설정 화면의 작업 초안. 탭을 옮겨도 쓰던 내용이 살아 있어야 하므로 메모리에 둔다. */
+function _igCfgDraft() {
+  const S = window._IG;
+  if (!S.cfgDraft) {
+    const c = S.config || IG_CONFIG_DEFAULT;
+    S.cfgDraft = Object.assign({}, IG_CONFIG_DEFAULT, c, {
+      voices: ((c && c.voices) || []).map(function (v) { return Object.assign({}, v); })
+    });
+  }
+  return S.cfgDraft;
+}
+
+/* 화면 → 초안. **탭을 옮기거나 저장하기 전에 반드시 부른다** — 안 부르면 쓰던 내용이 날아간다. */
+function _igCfgCapture() {
+  if (!document.getElementById('ig-c-tone')) return;
+  const d = _igCfgDraft();
+  if (document.getElementById('ig-c-user')) {
+    d.igUsername = _igVal('ig-c-user').replace(/^@+/, '');
+    d.igUserId = _igVal('ig-c-uid');
+    d.fbPageId = _igVal('ig-c-page');
+    d.approver = _igVal('ig-c-approver');
+    d.slackChannel = _igVal('ig-c-slack');
+  }
+  _igVoicePut(d, window._IG.voiceTab || '', {
+    brandTone: _igVal('ig-c-tone'), hashtags: _igVal('ig-c-tags'), ngWords: _igVal('ig-c-ng')
+  });
+}
+
+/* 탭 전환은 **번호로** 넘긴다 — 제품명에 따옴표가 있어도 onclick 이 깨지지 않는다. */
+function _igVoiceTabPickIdx(i) {
+  _igCfgCapture();
+  const tabs = _igVoiceTabs(_igCfgDraft());
+  window._IG.voiceTab = (i < 0) ? '' : (tabs[i] || '');
+  const host = document.getElementById('ig-voice-sec');
+  if (host) host.innerHTML = _igVoiceSectionHtml();
+}
+
+function _igVoicePreviewPaint() {
+  _igCfgCapture();
+  const h = document.getElementById('ig-voice-prev');
+  if (h) h.innerHTML = _igVoicePreviewHtml();
+}
+
+function _igVoicePreviewHtml() {
+  const cur = window._IG.voiceTab || '';
+  if (!cur) return '';
+  const r = _igVoiceResolve(_igCfgDraft(), cur);
+  const row = function (label, val) {
+    if (!val) return '';
+    return '<div style="margin-top:5px"><b style="color:#475569">' + label + '</b> '
+      + '<span style="color:#334155;white-space:pre-wrap">' + _igEsc(val) + '</span></div>';
+  };
+  const body = row('톤앤매너', r.brandTone) + row('해시태그', r.hashtags) + row('쓰지 않을 표현', r.ngWords);
+  return '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px;padding:10px 12px;font-size:11.5px;line-height:1.65;margin-top:2px">'
+    + '<div style="font-weight:800;color:#0f172a">🔎 이 제품으로 AI 를 돌리면 실제로 이렇게 들어갑니다</div>'
+    + (body || '<div style="color:#94a3b8;margin-top:5px">아직 비어 있습니다 — 적지 않아도 됩니다.</div>')
+    + '</div>';
+}
+
+function _igVoiceSectionHtml() {
+  const cfg = _igCfgDraft();
+  const cur = window._IG.voiceTab || '';
+  const tabs = _igVoiceTabs(cfg);
+  const inp = 'width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;font-size:13px;box-sizing:border-box;font-family:inherit';
+  const fld = (label, inner, hint) => '<div style="margin-bottom:12px">'
+    + '<div style="font-size:11.5px;font-weight:700;color:#475569;margin-bottom:4px">' + label
+    + (hint ? ' <span style="color:#94a3b8;font-weight:500">' + hint + '</span>' : '') + '</div>' + inner + '</div>';
+  const chip = function (idx, label, on, filled) {
+    return '<button type="button" onclick="_igVoiceTabPickIdx(' + idx + ')" style="'
+      + 'border:1px solid ' + (on ? '#be185d' : '#e2e8f0') + ';background:' + (on ? '#fdf2f8' : '#fff')
+      + ';color:' + (on ? '#be185d' : '#475569') + ';font-weight:' + (on ? '800' : '600')
+      + ';font-size:11.5px;padding:6px 11px;border-radius:999px;cursor:pointer;white-space:nowrap">'
+      + (filled ? '<span style="color:#16a34a">●</span> ' : '') + _igEsc(label) + '</button>';
+  };
+  let bar = chip(-1, '전체 (공통)', !cur, _igVoiceFilled(_igVoiceOf(cfg, '')));
+  tabs.forEach(function (n, i) { bar += chip(i, n, cur === n, _igVoiceFilled(_igVoiceOf(cfg, n))); });
+
+  const v = _igVoiceOf(cfg, cur);
+  const note = cur
+    ? '이 제품에만 더할 내용입니다. <b>전체 설정을 대체하지 않고 더해집니다.</b> 비워 두면 전체 설정만 적용됩니다.'
+    : '모든 제품에 공통으로 적용됩니다. 제품별 탭에 적은 내용이 여기에 더해집니다.';
+
+  return '<div style="font-size:13px;font-weight:800;color:#0f172a;margin:18px 0 10px;padding-top:14px;border-top:1px solid #f1f5f9">'
+      + '✍️ 브랜드 보이스 <span style="color:#94a3b8;font-weight:500;font-size:11.5px">(AI 카피 생성이 이 값을 씁니다 · 전부 선택 사항)</span></div>'
+    + '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">' + bar + '</div>'
+    + '<div style="background:#fdf2f8;border:1px solid #fbcfe8;border-radius:9px;padding:9px 12px;font-size:11.5px;color:#9d174d;line-height:1.7;margin-bottom:12px">' + note + '</div>'
+    + fld('톤앤매너', '<textarea id="ig-c-tone" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:84px;resize:vertical" placeholder="'
+        + (cur ? '이 제품에만 해당하는 말투·강조점 (선택)' : '예: 과장 없이 성분과 근거 중심. 반말 금지. 이모지는 줄당 1개 이하.') + '">' + _igEsc(v.brandTone) + '</textarea>')
+    + fld((cur ? '해시태그' : '기본 해시태그'), '<textarea id="ig-c-tags" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:54px;resize:vertical" placeholder="'
+        + (cur ? '#속건조 #세럼' : '#르니브 #스킨케어') + '">' + _igEsc(v.hashtags) + '</textarea>', (cur ? '(전체 해시태그와 합쳐지고 중복은 빠집니다)' : ''))
+    + fld('쓰지 않을 표현', '<textarea id="ig-c-ng" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:54px;resize:vertical" placeholder="예: 최고, 1위, 즉각 효과, 완치 — 화장품법 위반 소지">' + _igEsc(v.ngWords) + '</textarea>',
+        (cur ? '(전체 금칙어는 그대로 지켜지고 여기에 더해집니다)' : '(광고 심의·표시광고법 대비)'))
+    + '<div id="ig-voice-prev">' + _igVoicePreviewHtml() + '</div>';
+}
+
+/* 기획안 창에서 '지금 고른 제품에 어떤 보이스가 걸리는지' 보여 준다 */
+function _igVoiceHintHtml(product) {
+  const r = _igVoiceResolve(window._IG.config || IG_CONFIG_DEFAULT, product);
+  if (!r.brandTone && !r.hashtags && !r.ngWords) {
+    return '<span style="color:#94a3b8">브랜드 보이스가 비어 있습니다 — 설정 탭에서 적을 수 있습니다(선택).</span>';
+  }
+  return '<span style="color:#16a34a">✍️ 적용될 브랜드 보이스: <b>' + _igEsc(r.scope) + '</b></span>';
+}
+
+function _igVoiceHintPaint() {
+  const h = document.getElementById('ig-voice-hint');
+  if (!h) return;
+  const t = document.getElementById('ig-p-product');
+  h.innerHTML = _igVoiceHintHtml(t ? t.value : '');
+}
+
 /* ── 3) 설정 ──────────────────────────────────────────────────────────── */
 function _igConfigHtml() {
-  const c = window._IG.config || IG_CONFIG_DEFAULT;
+  const c = _igCfgDraft();
   const inp = 'width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;font-size:13px;box-sizing:border-box;font-family:inherit';
   const fld = (label, inner, hint) => '<div style="margin-bottom:12px">'
     + '<div style="font-size:11.5px;font-weight:700;color:#475569;margin-bottom:4px">' + label
@@ -757,30 +964,30 @@ function _igConfigHtml() {
     + '<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:9px;padding:11px 13px;font-size:11.5px;color:#854d0e;line-height:1.7;margin-bottom:16px">'
     + '⚠️ <b>액세스 토큰은 여기에 넣지 않습니다.</b> 공개 저장소라서, 토큰은 서버(<code>/srv</code>)에만 둡니다 — 메타 광고·푸시 알림과 같은 방식입니다.'
     + '</div>'
-    + '<div style="font-size:13px;font-weight:800;color:#0f172a;margin:18px 0 12px;padding-top:14px;border-top:1px solid #f1f5f9">✍️ 브랜드 보이스 <span style="color:#94a3b8;font-weight:500;font-size:11.5px">(AI 카피 생성이 이 값을 씁니다)</span></div>'
-    + fld('톤앤매너', '<textarea id="ig-c-tone" style="' + inp + ';min-height:84px;resize:vertical" placeholder="예: 과장 없이 성분과 근거 중심. 반말 금지. 이모지는 줄당 1개 이하.">' + _igEsc(c.brandTone) + '</textarea>')
-    + fld('기본 해시태그', '<textarea id="ig-c-tags" style="' + inp + ';min-height:54px;resize:vertical" placeholder="#르니브 #스킨케어">' + _igEsc(c.hashtags) + '</textarea>')
-    + fld('쓰지 않을 표현', '<textarea id="ig-c-ng" style="' + inp + ';min-height:54px;resize:vertical" placeholder="예: 최고, 1위, 즉각 효과, 완치 — 화장품법 위반 소지">' + _igEsc(c.ngWords) + '</textarea>', '(광고 심의·표시광고법 대비)')
+    + '<div id="ig-voice-sec">' + _igVoiceSectionHtml() + '</div>'
     + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">'
     + '<div>' + fld('승인 담당자', '<input id="ig-c-approver" style="' + inp + '" value="' + _igEsc(c.approver) + '">') + '</div>'
     + '<div>' + fld('승인 알림 슬랙 채널', '<input id="ig-c-slack" style="' + inp + '" value="' + _igEsc(c.slackChannel) + '" placeholder="#마케팅팀">') + '</div>'
     + '</div>'
-    + '<div style="text-align:right;border-top:1px solid #f1f5f9;padding-top:13px;margin-top:6px">'
+    + '<div style="display:flex;align-items:center;gap:10px;border-top:1px solid #f1f5f9;padding-top:13px;margin-top:6px">'
+    + '<span style="font-size:11px;color:#94a3b8;line-height:1.6;margin-right:auto">탭을 옮겨도 적은 내용은 유지됩니다. 마지막에 [설정 저장]을 눌러야 서버에 반영됩니다.</span>'
     + '<button type="button" onclick="_igConfigSave()" style="background:#0f172a;color:#fff;border:none;padding:9px 22px;border-radius:8px;font-size:12.5px;font-weight:800;cursor:pointer">💾 설정 저장</button>'
     + '</div></div>';
 }
 
 async function _igConfigSave() {
   if (typeof requireWrite === 'function' && !requireWrite()) return;
-  const c = Object.assign({}, window._IG.config || IG_CONFIG_DEFAULT, {
-    igUsername: _igVal('ig-c-user').replace(/^@+/, ''), igUserId: _igVal('ig-c-uid'), fbPageId: _igVal('ig-c-page'),
-    brandTone: _igVal('ig-c-tone'), hashtags: _igVal('ig-c-tags'), ngWords: _igVal('ig-c-ng'),
-    approver: _igVal('ig-c-approver'), slackChannel: _igVal('ig-c-slack'),
+  _igCfgCapture();   // 지금 보고 있는 탭의 내용까지 초안에 담는다
+  const c = Object.assign({}, window._IG.config || IG_CONFIG_DEFAULT, _igCfgDraft(), {
     updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '), updatedBy: _igMe()
   });
   try {
     await _igSaveConfig(c);
     window._IG.config = c;
-    showNotif('✅ 설정을 저장했습니다', 'success');
+    window._IG.cfgDraft = null;
+    const n = ((c.voices) || []).length;
+    showNotif('✅ 설정을 저장했습니다' + (n ? (' — 제품별 보이스 ' + n + '개 포함') : ''), 'success');
+    const host = document.getElementById('ig-voice-sec');
+    if (host) host.innerHTML = _igVoiceSectionHtml();
   } catch (e) { alert('저장 실패: ' + ((e && e.message) || e)); }
 }
