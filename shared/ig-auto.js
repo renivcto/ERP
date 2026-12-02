@@ -25,7 +25,8 @@ window._IG = window._IG || {
   plans: [], accounts: [], config: null,
   ts: 0, loadedAt: 0, loading: false,
   tab: 'plans', sel: null, filter: 'all',
-  voiceTab: '', cfgDraft: null
+  voiceTab: '', cfgDraft: null,
+  _polish: null, _polishBusy: false
 };
 
 /* ── 상태 정의 — 라벨·색·다음 단계를 한 곳에서 (화면마다 따로 적지 않는다) ── */
@@ -816,21 +817,24 @@ function _igVoiceTabs(cfg) {
 
 function _igVoiceOf(cfg, name) {
   cfg = cfg || IG_CONFIG_DEFAULT;
-  if (!name) return { brandTone: cfg.brandTone || '', hashtags: cfg.hashtags || '', ngWords: cfg.ngWords || '' };
+  if (!name) return { brandTone: cfg.brandTone || '', hashtags: cfg.hashtags || '', ngWords: cfg.ngWords || '', brandToneRaw: cfg.brandToneRaw || '' };
   // 키로 찾는다 — 예전에 SKU 이름(…30ml)으로 저장된 행도 묶인 탭에서 그대로 보인다
   const k = _igVoiceKey(name);
   const v = (cfg.voices || []).filter(function (x) { return x && _igVoiceKey(x.product) === k; })[0];
-  return { brandTone: (v && v.brandTone) || '', hashtags: (v && v.hashtags) || '', ngWords: (v && v.ngWords) || '' };
+  return { brandTone: (v && v.brandTone) || '', hashtags: (v && v.hashtags) || '', ngWords: (v && v.ngWords) || '', brandToneRaw: (v && v.brandToneRaw) || '' };
 }
 
 function _igVoicePut(cfg, name, obj) {
   const tone = String((obj && obj.brandTone) || '');
   const tags = String((obj && obj.hashtags) || '');
   const ng = String((obj && obj.ngWords) || '');
-  if (!name) { cfg.brandTone = tone; cfg.hashtags = tags; cfg.ngWords = ng; return cfg; }
+  // 다듬기 전 원문. 사람이 손으로 고치면 _igVoicePolishRaw 가 지운다 — 엉뚱한 글로 되돌리지 않게.
+  const rawTone = String((obj && obj.brandToneRaw) || '');
+  if (!name) { cfg.brandTone = tone; cfg.hashtags = tags; cfg.ngWords = ng; cfg.brandToneRaw = rawTone; return cfg; }
   const arr = Array.isArray(cfg.voices) ? cfg.voices.slice() : [];
   const i = arr.findIndex(function (x) { return x && _igVoiceKey(x.product) === _igVoiceKey(name); });
   const row = { product: name, brandTone: tone, hashtags: tags, ngWords: ng };
+  if (rawTone) row.brandToneRaw = rawTone;
   const empty = !tone && !tags && !ng;
   if (i >= 0) { if (empty) arr.splice(i, 1); else arr[i] = row; }
   else if (!empty) arr.push(row);
@@ -902,8 +906,10 @@ function _igCfgCapture() {
     d.approver = _igVal('ig-c-approver');
     d.slackChannel = _igVal('ig-c-slack');
   }
-  _igVoicePut(d, window._IG.voiceTab || '', {
-    brandTone: _igVal('ig-c-tone'), hashtags: _igVal('ig-c-tags'), ngWords: _igVal('ig-c-ng')
+  const tab = window._IG.voiceTab || '';
+  _igVoicePut(d, tab, {
+    brandTone: _igVal('ig-c-tone'), hashtags: _igVal('ig-c-tags'), ngWords: _igVal('ig-c-ng'),
+    brandToneRaw: _igVoicePolishRaw(d, tab)
   });
 }
 
@@ -965,11 +971,148 @@ function _igVoiceSectionHtml() {
       + '✍️ 브랜드 보이스 <span style="color:#94a3b8;font-weight:500;font-size:11.5px">(AI 카피 생성이 이 값을 씁니다 · 전부 선택 사항)</span></div>'
     + '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">' + bar + '</div>'
     + '<div style="background:#fdf2f8;border:1px solid #fbcfe8;border-radius:9px;padding:9px 12px;font-size:11.5px;color:#9d174d;line-height:1.7;margin-bottom:12px">' + note + '</div>'
-    + fld('톤앤매너', '<textarea id="ig-c-tone" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:84px;resize:vertical">' + _igEsc(v.brandTone) + '</textarea>')
+    + fld('톤앤매너', '<textarea id="ig-c-tone" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:84px;resize:vertical">' + _igEsc(v.brandTone) + '</textarea>'
+        + '<div style="display:flex;justify-content:flex-end;margin-top:6px">'
+        + '<button type="button" id="ig-polish-btn"' + (window._IG._polishBusy ? ' disabled' : '') + ' onclick="_igVoicePolish()" style="'
+        + 'border:1px solid #e2e8f0;background:#fff;color:#475569;font-size:11.5px;font-weight:700;'
+        + 'padding:6px 12px;border-radius:8px;cursor:pointer">✨ AI 로 다듬기</button></div>'
+        + '<div id="ig-polish-box">' + _igVoicePolishHtml() + '</div>')
     + fld((cur ? '해시태그' : '기본 해시태그'), '<textarea id="ig-c-tags" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:54px;resize:vertical">' + _igEsc(v.hashtags) + '</textarea>', (cur ? '(전체 해시태그와 합쳐지고 중복은 빠집니다)' : ''))
     + fld('쓰지 않을 표현', '<textarea id="ig-c-ng" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:54px;resize:vertical" placeholder="예: 최고, 1위, 즉각 효과, 완치 — 화장품법 위반 소지">' + _igEsc(v.ngWords) + '</textarea>',
         (cur ? '(전체 금칙어는 그대로 지켜지고 여기에 더해집니다)' : '(광고 심의·표시광고법 대비)'))
     + '<div id="ig-voice-prev">' + _igVoicePreviewHtml() + '</div>';
+}
+
+/* ── ✍️ 톤앤매너 AI 다듬기 ─────────────────────────────────────────────
+   사람이 급히 적은 메모를 카피 AI 가 읽기 좋은 지시문으로 바꿔 준다.
+   · ERP 는 `erp_data/igVoiceJob` 에 '해 달라'고 **적기만** 한다 (키는 서버에만 있다).
+   · 서버 워커 ig_copy.py 가 1분 cron 으로 집어 처리하고 같은 칸에 결과를 돌려 쓴다.
+   ⚠ 다듬은 글은 **화면에만** 올라간다. [설정 저장] 을 눌러야 서버에 들어간다.
+   ⚠ 원문(`brandToneRaw`)을 같이 저장해 언제든 되돌릴 수 있게 한다.
+     사람이 다듬은 글을 손으로 고치면 원문을 버린다 — 엉뚱한 글로 되돌리면 안 되므로.    */
+
+const IG_POLISH_POLL_MS = 3000;
+const IG_POLISH_WAIT_MS = 150 * 1000;
+
+/* 지금 화면 값 기준으로 '되돌릴 원문' 을 정한다. 저장·탭 이동 때마다 불린다. */
+function _igVoicePolishRaw(cfg, tab) {
+  const S = window._IG, p = S._polish || {};
+  const now = _igVal('ig-c-tone');
+  // 방금 다듬은 결과가 화면에 그대로 있을 때만 원문을 들고 간다
+  if (p.tab === tab && p.out && p.out === now && p.raw) return p.raw;
+  const kept = _igVoiceOf(cfg, tab).brandToneRaw;
+  if (kept && kept !== now && _igVoiceOf(cfg, tab).brandTone === now) return kept;
+  return '';
+}
+
+async function _igVoicePolish() {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  const S = window._IG;
+  const tab = S.voiceTab || '';
+  const raw = String(_igVal('ig-c-tone') || '').trim();
+  if (!raw) { showNotif('톤앤매너를 먼저 적어 주세요 — 적은 메모를 다듬습니다', 'warning'); return; }
+  if (S._polishBusy) { showNotif('이미 다듬는 중입니다', 'info'); return; }
+
+  _igCfgCapture();
+  S._polishBusy = true;
+  S._polish = { tab: tab, raw: raw, out: '', err: '', state: 'queued' };
+  _igVoicePolishPaint();
+  const jid = 'v' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+  try {
+    const { db, docF, setFn } = _igFs();
+    await setFn(docF(db, 'erp_data', 'igVoiceJob'), {
+      data: JSON.stringify({
+        id: jid, status: 'queued', scope: tab, product: tab, raw: raw,
+        result: '', error: '', model: '',
+        requestedAt: Date.now(), requestedBy: _igMe()
+      }), ts: Date.now()
+    }, { merge: true });
+  } catch (e) {
+    S._polishBusy = false;
+    S._polish = { tab: tab, raw: raw, out: '', err: (e && e.message) || String(e), state: 'error' };
+    _igVoicePolishPaint();
+    return;
+  }
+
+  const until = Date.now() + IG_POLISH_WAIT_MS;
+  while (Date.now() < until) {
+    await new Promise(r => setTimeout(r, IG_POLISH_POLL_MS));
+    if (!S._polishBusy) return;                  // 사람이 취소했다
+    let j = null;
+    try { j = (await _igReadDoc('igVoiceJob', null)).val; } catch (_) { continue; }
+    if (!j || String(j.id) !== jid) continue;
+    if (j.status === 'done' || j.status === 'error') {
+      S._polishBusy = false;
+      S._polish = { tab: tab, raw: raw, out: String(j.result || '').trim(), err: j.error || '', state: j.status };
+      if (j.status === 'done' && S._polish.out && S.voiceTab === tab) {
+        const el = document.getElementById('ig-c-tone');
+        if (el) el.value = S._polish.out;        // 원문은 _polish.raw 에 그대로 남아 있다
+        _igCfgCapture();
+        _igVoicePreviewPaint();
+      }
+      _igVoicePolishPaint();
+      return;
+    }
+    S._polish.state = j.status || 'queued';
+    _igVoicePolishPaint();
+  }
+  S._polishBusy = false;
+  S._polish = { tab: tab, raw: raw, out: '', err: '시간이 오래 걸립니다 — 서버 워커가 1분마다 돕니다. 잠시 뒤 다시 눌러 주세요.', state: 'error' };
+  _igVoicePolishPaint();
+}
+
+function _igVoicePolishCancel() {
+  window._IG._polishBusy = false;
+  window._IG._polish = null;
+  _igVoicePolishPaint();
+}
+
+/* 다듬기 전 글로 되돌린다. 저장 전이든 후든 똑같이 동작한다. */
+function _igVoicePolishUndo() {
+  const S = window._IG, tab = S.voiceTab || '';
+  const p = S._polish || {};
+  const back = (p.tab === tab && p.raw) ? p.raw : _igVoiceOf(_igCfgDraft(), tab).brandToneRaw;
+  if (!back) { showNotif('되돌릴 원문이 없습니다', 'warning'); return; }
+  const el = document.getElementById('ig-c-tone');
+  if (el) el.value = back;
+  S._polish = null;
+  _igCfgCapture();
+  // 저장해 둔 원문도 지운다 — 되돌린 뒤에는 되돌릴 것이 없다
+  const d = _igCfgDraft();
+  _igVoicePut(d, tab, { brandTone: back, hashtags: _igVal('ig-c-tags'), ngWords: _igVal('ig-c-ng'), brandToneRaw: '' });
+  _igVoicePolishPaint();
+  _igVoicePreviewPaint();
+  showNotif('원문으로 되돌렸습니다 — [설정 저장] 을 눌러야 반영됩니다', 'info');
+}
+
+function _igVoicePolishPaint() {
+  const h = document.getElementById('ig-polish-box');
+  if (h) h.innerHTML = _igVoicePolishHtml();
+  const b = document.getElementById('ig-polish-btn');
+  if (b) b.disabled = !!window._IG._polishBusy;
+}
+
+function _igVoicePolishHtml() {
+  const S = window._IG, tab = S.voiceTab || '';
+  const p = S._polish || {};
+  const box = (bg, bd, fg, inner) => '<div style="background:' + bg + ';border:1px solid ' + bd + ';border-radius:9px;'
+    + 'padding:8px 11px;font-size:11.5px;line-height:1.65;color:' + fg + ';margin-top:6px">' + inner + '</div>';
+  if (S._polishBusy && p.tab === tab) {
+    return box('#f8fafc', '#e2e8f0', '#475569',
+      '⏳ 다듬는 중입니다 — 서버 워커가 1분마다 확인합니다 (보통 1분 이내). '
+      + '<button type="button" onclick="_igVoicePolishCancel()" style="border:none;background:none;color:#64748b;text-decoration:underline;cursor:pointer;font-size:11.5px;padding:0">기다리지 않기</button>');
+  }
+  if (p.tab === tab && p.state === 'error') {
+    return box('#fef2f2', '#fecaca', '#b91c1c', '⚠️ 다듬지 못했습니다 — ' + _igEsc(p.err || '알 수 없는 오류'));
+  }
+  const kept = (p.tab === tab && p.raw) ? p.raw : _igVoiceOf(_igCfgDraft(), tab).brandToneRaw;
+  if (kept) {
+    return box('#f0fdf4', '#bbf7d0', '#15803d',
+      '✨ AI 가 다듬은 글입니다. <b>[설정 저장] 을 눌러야 반영됩니다.</b> '
+      + '<button type="button" onclick="_igVoicePolishUndo()" style="border:none;background:none;color:#15803d;text-decoration:underline;cursor:pointer;font-size:11.5px;font-weight:700;padding:0">↩ 원문으로 되돌리기</button>'
+      + '<div style="color:#64748b;margin-top:5px;white-space:pre-wrap">원문: ' + _igEsc(kept) + '</div>');
+  }
+  return '';
 }
 
 /* 기획안 창에서 '지금 고른 제품에 어떤 보이스가 걸리는지' 보여 준다 */
