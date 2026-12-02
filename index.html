@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.965';
+const ERP_VERSION = 'v2.3.966';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -13570,6 +13570,31 @@ function _homeYesterdaySales() {
 //   yearMonth: 'YYYY-MM' 문자열
 //   반환: { count, revGross, rev, cogs, fee, ads, grossAmt, contribAmt, netAmt, grossPct, contribPct, netPct, roasPct }
 //   기준: 마진 분석 페이지와 동일 (VAT 분리, Net 기준)
+// v2.3.966: 매출은 두 곳에 나뉘어 있다 — DB.shopOrders(쇼핑몰) 와 _consign.shipments
+//   (위탁 재고이동 + 업체 판매). 세금계산서(_taxSourceRows)는 **둘 다** 잡고 슬랙 리포트도
+//   합산하는데, 홈 '매출 분석' 카드만 shopOrders 만 보고 있었다.
+//   실제로 2026-11 업체판매(폭스앤플래닛 975,000원)가 통째로 빠져 전월 대비가 틀렸다.
+//   금액은 화면·세금계산서와 같은 _consignAmounts() 로 낸다(VAT 포함/별도 처리 일치).
+function _homeConsignAggregate(yearMonth){
+  const out = { count:0, revGross:0, rev:0, cogs:0 };
+  const list = (window._consign && Array.isArray(window._consign.shipments)) ? window._consign.shipments : [];
+  list.forEach(sh => {
+    if (!sh || String(sh.date || '').slice(0,7) !== yearMonth) return;
+    let A; try { A = _consignAmounts(sh); } catch(_) { return; }
+    out.count += 1; out.revGross += A.total; out.rev += A.supplySum;
+    (A.rows || []).forEach(r => {
+      const ln = (r && r.ln) || {};
+      try {
+        if (typeof _mgLookupCogs !== 'function') return;
+        // 주문 모양으로 맞춰 넘긴다 — 완제품 STRICT 매칭과 5배 안전망을 그대로 쓴다
+        out.cogs += (_mgLookupCogs({ itemId: ln.itemId, qty: ln.qty,
+          productName: ln.erpName || ln.name,
+          paymentAmount: (Number(ln.qty)||0) * (Number(ln.price)||0) }).cogs || 0);
+      } catch(_) {}
+    });
+  });
+  return out;
+}
 function _homeSalesAggregate(yearMonth) {
   const VAT_DIVIDER = 1.1;
   const orders = (DB.shopOrders || []).filter(o => {
@@ -13591,6 +13616,10 @@ function _homeSalesAggregate(yearMonth) {
     const a = aGross / VAT_DIVIDER;
     revGross += rGross; rev += r; cogs += c; fee += f; ads += a;
   });
+  // v2.3.966: 위탁·업체판매를 더한다. 수수료·광고비는 없는 거래라 fee/ads 에는 안 더한다.
+  const _cg = _homeConsignAggregate(yearMonth);
+  const shopRevGross = revGross;
+  count += _cg.count; revGross += _cg.revGross; rev += _cg.rev; cogs += _cg.cogs;
   const grossAmt = rev - cogs;
   const contribAmt = rev - cogs - fee;
   const netAmt = rev - cogs - fee - ads;
@@ -13598,7 +13627,8 @@ function _homeSalesAggregate(yearMonth) {
   const contribPct = rev > 0 ? contribAmt / rev * 100 : null;
   const netPct = rev > 0 ? netAmt / rev * 100 : null;
   const roasPct = ads > 0 ? rev / ads * 100 : null;
-  return { count, revGross, rev, cogs, fee, ads, grossAmt, contribAmt, netAmt, grossPct, contribPct, netPct, roasPct };
+  return { count, revGross, rev, cogs, fee, ads, grossAmt, contribAmt, netAmt, grossPct, contribPct, netPct, roasPct,
+           shopRevGross, consignRevGross: _cg.revGross, consignCount: _cg.count };
 }
 
 // v1.9.760: base64 data URL → Blob URL 변환 (innerHTML 크기 800KB → 50자, paint 매우 빠름)
@@ -13677,6 +13707,16 @@ window._dashDeleteComment = function(postId, cid){
 };
 
 function renderDashStats() {
+  // v2.3.966: _consign 은 지연 로드다(위탁 화면을 열기 전엔 shipments 가 비어 있다).
+  //   그대로 그리면 매출이 쇼핑몰분만 잡힌다 — 문서화된 함정(_whEnsureLoaded 와 같은 종류).
+  //   없으면 불러와서 이 카드를 한 번 다시 그린다. _consignLoad 가 loaded=true 로 바꾸므로 반복되지 않는다.
+  if (typeof _consignLoad === 'function' && !(window._consign && window._consign.loaded) && !window._dashConsignLoading) {
+    window._dashConsignLoading = true;
+    Promise.resolve(_consignLoad()).then(() => {
+      window._dashConsignLoading = false;
+      try { if (document.getElementById('dash-stats')) renderDashStats(); } catch(_) {}
+    }).catch(() => { window._dashConsignLoading = false; });
+  }
   // v1.9.761: revoke 를 즉시 하지 않고, 5초 setTimeout 으로 미룸 (이미지 로드 완료 보장)
   //   원인: renderDashStats 재호출 시 이전 URL 즉시 revoke → 이미지 로드 전이면 ERR_FILE_NOT_FOUND
   const _prevBlobUrls = Array.isArray(window._dashBlobUrls) ? window._dashBlobUrls.slice() : [];
@@ -13694,7 +13734,9 @@ function renderDashStats() {
   //   * 지난 달 4 KPI: 간략 표시 (작게, 회색)
   //   * 모두 부가세 분리 (Net 기준), 마진 분석 페이지와 동일 로직
   let salesHtml = '';
-  if ((DB.shopOrders||[]).length === 0) {
+  // v2.3.966: 쇼핑몰 주문이 없어도 위탁·업체판매가 있으면 매출이 있는 것이다
+  const _hasConsign = !!(window._consign && Array.isArray(window._consign.shipments) && window._consign.shipments.length);
+  if ((DB.shopOrders||[]).length === 0 && !_hasConsign) {
     salesHtml = `
       <div style="display:flex;flex-direction:column;gap:10px;padding:6px 0 2px">
         <div style="display:inline-flex;align-items:center;gap:5px;background:#eff6ff;color:#3b82f6;border:1px solid #bfdbfe;padding:3px 10px;border-radius:12px;font-size:10.5px;font-weight:700;align-self:flex-start">⏳ 데이터 준비 중</div>
@@ -13788,6 +13830,7 @@ function renderDashStats() {
           <div style="font-size:10.5px;color:var(--gray-500);font-weight:600;margin-bottom:2px">이번 달 매출 <span style="color:var(--gray-400);font-weight:500">· ${(_now.getMonth()+1)}월</span></div>
           <div style="font-size:21px;font-weight:800;color:var(--gray-800);line-height:1.1;letter-spacing:-.5px">${thisAgg.revGross > 0 ? '₩' + Math.round(thisAgg.revGross).toLocaleString() : '—'}</div>
           <div style="margin-top:3px">${momTxt}</div>
+          ${thisAgg.consignRevGross > 0 ? `<div style="margin-top:4px;font-size:10.5px;color:var(--gray-500);font-weight:600">쇼핑몰 ₩${Math.round(thisAgg.shopRevGross).toLocaleString()} · 위탁·업체판매 ₩${Math.round(thisAgg.consignRevGross).toLocaleString()}</div>` : ''}
         </div>
         <!-- 미니 차트 (크게) -->
         <div style="padding:6px 4px 2px">${chartSvg}</div>
