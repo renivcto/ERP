@@ -965,10 +965,8 @@ function _igVoiceSectionHtml() {
       + '✍️ 브랜드 보이스 <span style="color:#94a3b8;font-weight:500;font-size:11.5px">(AI 카피 생성이 이 값을 씁니다 · 전부 선택 사항)</span></div>'
     + '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">' + bar + '</div>'
     + '<div style="background:#fdf2f8;border:1px solid #fbcfe8;border-radius:9px;padding:9px 12px;font-size:11.5px;color:#9d174d;line-height:1.7;margin-bottom:12px">' + note + '</div>'
-    + fld('톤앤매너', '<textarea id="ig-c-tone" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:84px;resize:vertical" placeholder="'
-        + (cur ? '이 제품에만 해당하는 말투·강조점 (선택)' : '예: 과장 없이 성분과 근거 중심. 반말 금지. 이모지는 줄당 1개 이하.') + '">' + _igEsc(v.brandTone) + '</textarea>')
-    + fld((cur ? '해시태그' : '기본 해시태그'), '<textarea id="ig-c-tags" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:54px;resize:vertical" placeholder="'
-        + (cur ? '#속건조 #세럼' : '#르니브 #스킨케어') + '">' + _igEsc(v.hashtags) + '</textarea>', (cur ? '(전체 해시태그와 합쳐지고 중복은 빠집니다)' : ''))
+    + fld('톤앤매너', '<textarea id="ig-c-tone" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:84px;resize:vertical">' + _igEsc(v.brandTone) + '</textarea>')
+    + fld((cur ? '해시태그' : '기본 해시태그'), '<textarea id="ig-c-tags" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:54px;resize:vertical">' + _igEsc(v.hashtags) + '</textarea>', (cur ? '(전체 해시태그와 합쳐지고 중복은 빠집니다)' : ''))
     + fld('쓰지 않을 표현', '<textarea id="ig-c-ng" oninput="_igVoicePreviewPaint()" style="' + inp + ';min-height:54px;resize:vertical" placeholder="예: 최고, 1위, 즉각 효과, 완치 — 화장품법 위반 소지">' + _igEsc(v.ngWords) + '</textarea>',
         (cur ? '(전체 금칙어는 그대로 지켜지고 여기에 더해집니다)' : '(광고 심의·표시광고법 대비)'))
     + '<div id="ig-voice-prev">' + _igVoicePreviewHtml() + '</div>';
