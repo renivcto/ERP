@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.964';
+const ERP_VERSION = 'v2.3.965';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -29416,16 +29416,23 @@ function _shByLabel(h){
   }
   return by;
 }
+// v2.3.965: 재고 수량은 원자재처럼 소수가 흔하다(예 2.6896kg). fmt() 는 toLocaleString 기본값이라
+//   소수 3자리에서 반올림해 2.69 로 보인다 — 수정 이력·알림에는 실제 값을 그대로 남긴다.
+const _fmtQty = n => { const v = Number(n); return isFinite(v) ? v.toLocaleString('ko-KR', {maximumFractionDigits:4}) : String(n); };
 function _applyStockAdjust(it, whKey, newQty, reason){
   if(!it) return {ok:false, err:'품목을 찾을 수 없습니다'};
-  const rs = String(reason||'').trim();
-  if(!rs) return {ok:false, err:'수정 이유를 입력하세요'};
+  const rs = String(reason == null ? '' : reason).trim();
   const nq = Number(newQty);
-  if(!isFinite(nq) || nq < 0) return {ok:false, err:'수량을 올바르게 입력하세요'};
   const eff = _itemWhEffective(it);
   const cur = Number(eff[whKey])||0;
+  // v2.3.965: 수량과 사유 칸을 바꿔 넣는 실수가 실제로 있었다(2026-12-02 — 사유칸에 0.6896 을 적고
+  //   수량칸은 2.6896 그대로 두어 '수량이 지금과 같습니다' 만 반복해 봤다). 거절만 하지 말고 짚어 준다.
+  if(rs && /^[0-9]+([.][0-9]+)?$/.test(rs) && Number(rs) !== cur && (!isFinite(nq) || nq === cur))
+    return {ok:false, err:'수정 사유 칸에 수량을 적으신 것 같습니다 — 위 칸이 수량, 아래 칸이 사유입니다'};
+  if(!rs) return {ok:false, err:'수정 사유를 입력하세요'};
+  if(!isFinite(nq) || nq < 0) return {ok:false, err:'수량을 올바르게 입력하세요'};
   const diff = Math.round((nq - cur)*10000)/10000;
-  if(diff === 0) return {ok:false, err:'수량이 지금과 같습니다'};
+  if(diff === 0) return {ok:false, err:'수량이 지금(' + _fmtQty(cur) + ')과 같습니다 — 바꿀 값은 수량 칸에 적으세요'};
   eff[whKey] = nq;
   it.stock = Math.round(((Number(it.stock)||0) + diff)*10000)/10000;
   const dw = (it.defaultWh && _whById(it.defaultWh)) ? String(it.defaultWh) : null;
@@ -29440,7 +29447,7 @@ function _applyStockAdjust(it, whKey, newQty, reason){
     qty: Math.abs(diff), price: it.price||0,
     fromWh: (diff>0?'':whKey), toWh: (diff>0?whKey:''),
     date: new Date().toISOString().slice(0,10), lot: it.lot||'',
-    note: '재고 수정('+wn+'): '+fmt(cur)+' → '+fmt(nq)+' · '+rs };
+    note: '재고 수정('+wn+'): '+_fmtQty(cur)+' → '+_fmtQty(nq)+' · '+rs };
   _shStamp(rec);   // v2.3.770
   DB.stockHistory.push(rec);
   try{ if(typeof _whMoveVaultAdd==='function') _whMoveVaultAdd(Object.assign({ _vts: Date.now() }, rec)); }catch(_){}
@@ -31941,6 +31948,23 @@ async function openItemWhPanel(itemId){
 function _iwpWhOptions(){
   return '<option value="__un__">미지정 (기본 재고)</option>' + (window._WH.list||[]).map(w=>`<option value="${w.id}">${_whEsc(w.name)}</option>`).join('');
 }
+// v2.3.965: 창고 재고 인라인 수정 행. 수량칸과 사유칸이 라벨 없이 나란히 있어
+//   사유칸에 수량을 적는 일이 있었다(2026-12-02). 라벨을 붙이고 위아래로 나눈다.
+//   창고 행과 '미지정' 행이 **같은 부품**을 쓴다 — 따로 만들면 한쪽만 고쳐지는 사고가 난다.
+function _iwpEditRowHtml(itemId, key, cur){
+  const lb = 'font-size:10.5px;font-weight:800;color:#475569;min-width:52px;flex-shrink:0';
+  const row = 'display:flex;align-items:center;gap:6px';
+  const ent = 'onkeydown="if(event.key===&quot;Enter&quot;)_iwpSaveQty(' + itemId + ', &quot;' + key + '&quot;)"';
+  return '<div style="display:flex;flex-direction:column;gap:6px;min-width:238px;background:#f8fafc;border:1px solid #c7d2fe;border-radius:8px;padding:9px 10px">'
+    + '<div style="' + row + '"><span style="' + lb + '">새 수량</span>'
+    + '<input class="fi" id="iwp-aq" type="number" min="0" step="any" value="' + cur + '" style="flex:1;height:30px;text-align:right;font-size:13px;font-weight:700" ' + ent + '></div>'
+    + '<div style="' + row + '"><span style="' + lb + '">수정 사유</span>'
+    + '<input class="fi" id="iwp-ar" placeholder="예: 재고 실사 차이 반영" style="flex:1;height:30px;font-size:12px" ' + ent + '></div>'
+    + '<div style="display:flex;gap:6px;justify-content:flex-end">'
+    + '<button class="btn btn-outline btn-sm" style="height:28px" onclick="_iwpEditQty(' + itemId + ', null)">취소</button>'
+    + '<button class="btn btn-primary btn-sm" style="height:28px" onclick="_iwpSaveQty(' + itemId + ', &quot;' + key + '&quot;)">저장</button>'
+    + '</div></div>';
+}
 function _renderItemWhPanel(itemId){
   const it=(DB.items||[]).find(i=>String(i.id)===String(itemId));
   const body=document.getElementById('iwp-body'); if(!it||!body) return;
@@ -31953,12 +31977,7 @@ function _renderItemWhPanel(itemId){
     const sel=`<select onchange="_iwpChangeWh(${it.id}, '${k}', this.value)" title="다른 창고로 변경(전량 이동)" style="font-size:13px;color:#334155;font-weight:600;border:1px solid #e2e8f0;border-radius:6px;padding:3px 6px;background:#fff;cursor:pointer;max-width:220px">${opts}</select>`;
     // v2.3.676: 수량 클릭 → 인라인 수정(사유 필수)
     const right = (_iwpEditKey===String(k))
-      ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-           <input class="fi" id="iwp-aq" type="number" min="0" value="${q}" style="width:92px;height:30px;text-align:right;font-size:13px">
-           <input class="fi" id="iwp-ar" placeholder="수정 이유 (필수)" style="width:170px;height:30px;font-size:12px">
-           <button class="btn btn-primary btn-sm" style="height:30px" onclick="_iwpSaveQty(${it.id}, '${k}')">저장</button>
-           <button class="btn btn-outline btn-sm" style="height:30px" onclick="_iwpEditQty(${it.id}, null)">취소</button>
-         </div>`
+      ? _iwpEditRowHtml(it.id, k, q)
       : `<div style="display:flex;align-items:center;gap:6px">
            <b style="font-size:14px;color:#4338ca">${fmt(q)}</b>
            <button class="btn btn-outline btn-sm" title="수량 수정 (사유 입력)" style="padding:2px 7px;font-size:11px;line-height:1.3" onclick="_iwpEditQty(${it.id}, '${k}')">✏️</button>
@@ -31973,12 +31992,7 @@ function _renderItemWhPanel(itemId){
       ? `<select onchange="_iwpAssignUn(${it.id}, this.value); this.value='';" title="이 미지정 재고를 선택한 창고로 지정" style="font-size:11px;padding:3px 6px;border:1px solid #c7d2fe;border-radius:6px;color:#4338ca;background:#eef2ff;cursor:pointer;font-weight:600"><option value="">🏭 창고로 지정 ▾</option>${(window._WH.list||[]).map(w=>`<option value="${w.id}">${_whEsc(w.name)}</option>`).join('')}</select>`
       : '';
     const unRight = (_iwpEditKey==='__un__')
-      ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-           <input class="fi" id="iwp-aq" type="number" min="0" value="${un}" style="width:92px;height:30px;text-align:right;font-size:13px">
-           <input class="fi" id="iwp-ar" placeholder="수정 이유 (필수)" style="width:170px;height:30px;font-size:12px">
-           <button class="btn btn-primary btn-sm" style="height:30px" onclick="_iwpSaveQty(${it.id}, '__un__')">저장</button>
-           <button class="btn btn-outline btn-sm" style="height:30px" onclick="_iwpEditQty(${it.id}, null)">취소</button>
-         </div>`
+      ? _iwpEditRowHtml(it.id, '__un__', un)
       : `${assignSel}<b style="font-size:14px;color:#64748b">${fmt(un)}</b>
          <button class="btn btn-outline btn-sm" title="수량 수정 (사유 입력)" style="padding:2px 7px;font-size:11px;line-height:1.3" onclick="_iwpEditQty(${it.id}, '__un__')">✏️</button>`;
     distParts.push(`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid #f1f5f9"><span style="font-size:13px;color:#64748b">미지정 (기본 재고)</span><div style="display:flex;align-items:center;gap:10px">${unRight}</div></div>`);
@@ -32048,7 +32062,7 @@ async function _iwpSaveQty(itemId, whKey){
   if(typeof renderStockHistory==='function') try{ renderStockHistory(); }catch(_){}
   showNotif('재고 수정 저장 중…','info');
   try{ if(typeof saveDataNow==='function') await saveDataNow(); else await _doSaveData();
-    showNotif(`${r.wn} 재고 ${r.diff>0?'증가':'차감'} ${fmt(Math.abs(r.diff))}개 (${fmt(r.cur)} → ${fmt(r.nq)})`,'success'); }
+    showNotif(`${r.wn} 재고 ${r.diff>0?'증가':'차감'} ${_fmtQty(Math.abs(r.diff))}개 (${_fmtQty(r.cur)} → ${_fmtQty(r.nq)})`,'success'); }
   catch(e){ showNotif('⚠️ 재고 수정 저장 실패: '+(e&&e.message||e),'error'); }
 }
 function _iwpWhOptionsTo(){
