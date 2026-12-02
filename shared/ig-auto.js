@@ -769,21 +769,46 @@ async function _igAccountRemove(i) {
      합치기는 **요청하는 순간 브라우저에서** 끝내고 input 에 굳힌다
      → 서버는 고칠 것이 없고, 나중에 설정을 바꿔도 그 요청의 조건은 그대로 남는다.           */
 
+/* 탭 이름 고르기 — 품목 마스터는 **SKU 단위**(30ml/60ml/15ml …)지만
+   브랜드 보이스는 **제품 단위**로 적는 것이라 용량만 다른 SKU 는 한 탭으로 묶는다.
+   · 용량 표기를 뗀 이름이 같으면 같은 탭         (3중 장벽 … 30ml / 60ml → 하나)
+   · 세트 상품은 여러 제품 묶음이라 탭을 안 만든다 (홈쇼핑 1번·2번 세트)
+   ⚠ **글로우샷 과 글로우샷 120,000 은 다른 제품이다** — 온라인·약국 30ml(흰 스포이드) vs
+     홈쇼핑 금색 캡. 숫자까지 떼면 둘이 섞여 소재·문구가 혼용된다.
+     그래서 **단위(ml·g …)가 붙은 수치만** 뗀다. '120,000' 처럼 단위 없는 숫자는 남긴다.
+   ⚠ 묶기는 화면과 **보이스 저장 키**에만 쓴다. 기획안의 제품명은 지금까지처럼 SKU 그대로
+     저장되고, AI 요청 때 _igVoiceResolve 가 같은 규칙으로 제 보이스를 되찾는다.          */
+const _IG_VOL_RE = /[\s(\[]*\d+(?:[.,]\d+)?\s*(?:ml|mL|ML|cc|CC|kg|KG|mg|MG|g|G|\u33c2|\u338e)(?![A-Za-z0-9])[\s)\]]*/g;
+const _IG_SET_RE = /\uc138\ud2b8\s*$/;
+
+/* SKU 이름 → 탭 이름(= 보이스 저장 키). 두 번 돌려도 결과가 같아야 한다. */
+function _igVoiceKey(name) {
+  return String(name == null ? '' : name).replace(_IG_VOL_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function _igVoiceTabs(cfg) {
   const out = [], seen = {};
-  _igFinishedProducts().forEach(function (n) { if (!seen[n]) { seen[n] = 1; out.push(n); } });
-  // 품목에서 빠진 제품(단종 등)이라도 적어 둔 내용이 있으면 탭을 남긴다 — 사람이 쓴 것을 숨기지 않는다
-  (((cfg || {}).voices) || []).forEach(function (v) {
-    const n = String((v && v.product) || '').trim();
-    if (n && !seen[n]) { seen[n] = 1; out.push(n); }
+  _igFinishedProducts().forEach(function (n) {
+    const k = _igVoiceKey(n);
+    if (!k || _IG_SET_RE.test(k) || seen[k]) return;
+    seen[k] = 1; out.push(k);
   });
+  // 품목에서 빠진 제품(단종 등)이라도 적어 둔 내용이 있으면 탭을 남긴다 — 사람이 쓴 것을 숨기지 않는다
+  // 품목에서 빠졌든(단종) 세트든, **적어 둔 내용이 있으면 탭을 남긴다** — 사람이 쓴 것을 숨기지 않는다
+  (((cfg || {}).voices) || []).forEach(function (v) {
+    const k = _igVoiceKey((v && v.product) || '');
+    if (k && !seen[k]) { seen[k] = 1; out.push(k); }
+  });
+  out.sort(function (a, b) { return a.localeCompare(b, 'ko'); });
   return out;
 }
 
 function _igVoiceOf(cfg, name) {
   cfg = cfg || IG_CONFIG_DEFAULT;
   if (!name) return { brandTone: cfg.brandTone || '', hashtags: cfg.hashtags || '', ngWords: cfg.ngWords || '' };
-  const v = (cfg.voices || []).filter(function (x) { return x && String(x.product || '').trim() === name; })[0];
+  // 키로 찾는다 — 예전에 SKU 이름(…30ml)으로 저장된 행도 묶인 탭에서 그대로 보인다
+  const k = _igVoiceKey(name);
+  const v = (cfg.voices || []).filter(function (x) { return x && _igVoiceKey(x.product) === k; })[0];
   return { brandTone: (v && v.brandTone) || '', hashtags: (v && v.hashtags) || '', ngWords: (v && v.ngWords) || '' };
 }
 
@@ -793,7 +818,7 @@ function _igVoicePut(cfg, name, obj) {
   const ng = String((obj && obj.ngWords) || '');
   if (!name) { cfg.brandTone = tone; cfg.hashtags = tags; cfg.ngWords = ng; return cfg; }
   const arr = Array.isArray(cfg.voices) ? cfg.voices.slice() : [];
-  const i = arr.findIndex(function (x) { return x && String(x.product || '').trim() === name; });
+  const i = arr.findIndex(function (x) { return x && _igVoiceKey(x.product) === _igVoiceKey(name); });
   const row = { product: name, brandTone: tone, hashtags: tags, ngWords: ng };
   const empty = !tone && !tags && !ng;
   if (i >= 0) { if (empty) arr.splice(i, 1); else arr[i] = row; }
@@ -820,12 +845,15 @@ function _igVoiceResolve(cfg, product) {
   cfg = cfg || IG_CONFIG_DEFAULT;
   const base = _igVoiceOf(cfg, '');
   const name = String(product || '').trim();
+  // 기획안은 SKU 이름(… 60ml)을 쓰고 보이스는 제품 이름으로 저장된다 → **같은 키로 맞춰** 찾는다
+  const key = _igVoiceKey(name);
   let hit = '';
-  if (name) {
+  if (key) {
     // ⚠ 탭 목록(= 완제품 전부)이 아니라 **실제로 적어 둔 제품**에서만 찾는다.
     //   안 그러면 아무것도 안 적은 제품도 '전체 + 제품명' 으로 보여 사람을 속인다.
     const has = (cfg.voices || []).filter(v => _igVoiceFilled(v)).map(v => String((v && v.product) || '').trim()).filter(Boolean);
-    hit = has.filter(t => t === name)[0] || has.filter(t => t.toLowerCase() === name.toLowerCase())[0] || '';
+    hit = has.filter(t => _igVoiceKey(t) === key)[0]
+       || has.filter(t => _igVoiceKey(t).toLowerCase() === key.toLowerCase())[0] || '';
   }
   const mine = hit ? _igVoiceOf(cfg, hit) : { brandTone: '', hashtags: '', ngWords: '' };
   const tone = [];
