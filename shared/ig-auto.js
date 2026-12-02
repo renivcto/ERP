@@ -251,7 +251,11 @@ function _igFilter(k) { window._IG.filter = k; _igPaintBody(); }
    드롭다운에 없는 이름으로 저장된 예전 기획안도 그대로 살아난다.
    목록에 없는 제품(신제품·경쟁사)을 막지 않으려고 '직접 입력' 을 남겨 둔다. */
 function _igFinishedProducts() {
-  const items = (window.DB && DB.items) || [];
+  // ⚠ DB 는 index.html 안에서 const/let 으로 선언돼 **window 에 올라가지 않는다**
+  //   (`'DB' in window` === false). `window.DB && …` 로 가드하면 늘 빈 목록이 된다.
+  //   맨 식별자로 읽되, 아직 선언 전(TDZ)일 수 있으니 try 로 감싼다.
+  let items = [];
+  try { if (typeof DB !== 'undefined' && DB && Array.isArray(DB.items)) items = DB.items; } catch (_) { items = []; }
   const seen = {}, out = [];
   items.forEach(i => {
     if (!i || i.type !== '완제품') return;
