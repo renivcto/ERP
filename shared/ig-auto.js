@@ -781,9 +781,20 @@ async function _igAccountRemove(i) {
 const _IG_VOL_RE = /[\s(\[]*\d+(?:[.,]\d+)?\s*(?:ml|mL|ML|cc|CC|kg|KG|mg|MG|g|G|\u33c2|\u338e)(?![A-Za-z0-9])[\s)\]]*/g;
 const _IG_SET_RE = /\uc138\ud2b8\s*$/;
 
+/* 부르는 이름으로 바꾸는 표 — 품목 마스터의 SKU 이름은 **그대로 두고** 탭 이름만 바꾼다.
+   왼쪽은 용량을 뗀 뒤의 이름, 오른쪽이 탭·저장 키. 새 별칭은 여기 한 줄만 더하면 된다.
+   ⚠ 오른쪽 값을 다시 _igVoiceKey 에 넣어도 그대로여야 한다(멱등). 안 그러면 탭이 두 개로 갈린다. */
+const _IG_VOICE_ALIAS = [
+  { from: /^3\uc911\s*\uc7a5\ubcbd\s*20\uce35\s*\ub9ac\ub274\s*\ud06c\ub9bc$/, to: '320 \ud06c\ub9bc' }
+];
+
 /* SKU 이름 → 탭 이름(= 보이스 저장 키). 두 번 돌려도 결과가 같아야 한다. */
 function _igVoiceKey(name) {
-  return String(name == null ? '' : name).replace(_IG_VOL_RE, ' ').replace(/\s+/g, ' ').trim();
+  const base = String(name == null ? '' : name).replace(_IG_VOL_RE, ' ').replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < _IG_VOICE_ALIAS.length; i++) {
+    if (_IG_VOICE_ALIAS[i].from.test(base)) return _IG_VOICE_ALIAS[i].to;
+  }
+  return base;
 }
 
 function _igVoiceTabs(cfg) {
