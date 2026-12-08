@@ -219,7 +219,9 @@ function _igPlansHtml() {
       + '<td style="font-weight:700;color:#0f172a">' + _igEsc(p.title || '(제목 없음)')
       + (p.product ? '<div style="font-size:11px;color:#94a3b8;font-weight:500;margin-top:2px">' + _igEsc(p.product) + '</div>' : '')
       + '</td>'
-      + '<td style="text-align:center;font-size:12px;color:#475569">' + _igEsc(med) + '</td>'
+      + '<td style="text-align:center;font-size:12px;color:#475569">' + _igEsc(med)
+      + (_igMediaOf(p).length ? '<div style="font-size:10.5px;color:#be185d;font-weight:700;margin-top:2px">🎨 ' + _igMediaOf(p).length + '</div>' : '')
+      + '</td>'
       + '<td style="text-align:center">' + _igStatusChip(st) + '</td>'
       + '<td style="text-align:center;font-size:11.5px;color:#64748b">' + _igEsc(p.owner || '-') + '</td>'
       + '</tr>';
@@ -241,7 +243,8 @@ function _igPlansHtml() {
     + '</div>'
     + '<div style="margin-top:12px;font-size:11.5px;color:#94a3b8;line-height:1.7">'
     + '📌 흐름: <b>작성 중</b> → 기획 승인 요청 → <b>기획 승인</b>(1차) → 시안 생성 → <b>시안 검수</b>(2차) → 발행 대기 → 발행<br>'
-    + '지금은 기획·승인까지 사람이 씁니다. 카피 자동 생성과 자동 발행은 다음 단계에서 이 화면에 붙습니다.'
+    + '카피는 <b>✨ AI 초안 생성</b>이, 시안은 기획안 창에서 올린 이미지·영상이 2차 검수에 올라갑니다.<br>'
+    + '<b>자동 발행</b>은 설정 탭에서 인스타그램 계정(IG User ID·페이스북 페이지)을 연결해야 붙습니다 — 지금은 발행을 사람이 하고 [발행 완료로 표시]를 누릅니다.'
     + '</div>';
 }
 function _igFilter(k) { window._IG.filter = k; _igPaintBody(); }
@@ -335,6 +338,7 @@ function openIgPlan(id) {
     + '<div>' + fld('게시 예정일', '<input id="ig-p-date" type="date" style="' + inp + '" value="' + _igEsc(d.targetDate || '') + '">') + '</div>'
     + '<div>' + fld('형식', '<select id="ig-p-media" style="' + inp + ';cursor:pointer;background:#fff">' + medOpts + '</select>') + '</div>'
     + '</div>'
+    + '<div id="ig-review-box">' + _igReviewHtml(d) + '</div>'
     + fld('대상 제품', _igProductFieldHtml(d.product, inp))
     + fld('핵심 기획 방향', '<textarea id="ig-p-brief" style="' + inp + ';min-height:72px;resize:vertical" placeholder="타겟 피부 고민, 시즌, 강조할 소구점(성분/효능), 레퍼런스 등">' + _igEsc(d.brief || '') + '</textarea>')
     + '<div style="border-top:1px solid #f1f5f9;margin:14px 0 12px;padding-top:12px">'
@@ -348,6 +352,7 @@ function openIgPlan(id) {
     + fld('해시태그', '<textarea id="ig-p-tags" style="' + inp + ';min-height:48px;resize:vertical" placeholder="#스킨케어 #속건조">' + _igEsc(d.hashtags || '') + '</textarea>')
     + fld('비주얼 디렉팅 / 릴스 콘티', '<textarea id="ig-p-visual" style="' + inp + ';min-height:84px;resize:vertical" placeholder="구도·색감·소품, 또는 장면별 구성">' + _igEsc(d.visual || '') + '</textarea>')
     + '</div>'
+    + _igMediaSectionHtml(d)
     + (Array.isArray(d.log) && d.log.length ? ('<div style="border-top:1px solid #f1f5f9;padding-top:11px">'
       + '<div style="font-size:11.5px;font-weight:800;color:#475569;margin-bottom:6px">🕘 진행 기록</div>'
       + d.log.slice().reverse().map(l => '<div style="font-size:11.5px;color:#64748b;padding:4px 0;border-bottom:1px solid #f8fafc">'
@@ -394,7 +399,7 @@ function _igPlanActionsHtml(isNew, d) {
   const st = d.status || 'draft';
   if (st === 'draft' || st === 'rejected') out += btn('📨 기획 승인 요청', '_igPlanSave(\'review\')', pink);
   else if (st === 'review') { out += btn('반려', '_igPlanReject()', red); out += btn('✅ 기획 승인 (1차)', '_igPlanSave(\'approved\')', pink); }
-  else if (st === 'approved') out += btn('🎨 시안 검수 요청', '_igPlanSave(\'visual\')', pink);
+  else if (st === 'approved') out += btn('🎨 시안 검수 요청', '_igAskVisual()', pink);
   else if (st === 'visual') { out += btn('반려', '_igPlanReject()', red); out += btn('✅ 시안 승인 (2차)', '_igPlanSave(\'ready\')', pink); }
   else if (st === 'ready') out += btn('📤 발행 완료로 표시', '_igPlanSave(\'published\')', pink);
   out += btn('🗑 삭제', '_igPlanDelete()', red);
@@ -453,6 +458,13 @@ async function _igPlanSave(nextStatus, note) {
     window._criticalSaving = false;
     try { _hideSavingOverlay(); } catch (_) {}
   }
+}
+
+/* 시안이 하나도 없으면 한 번 묻는다 — 막지는 않는다(밖에서 보고 올 수도 있다). */
+function _igAskVisual() {
+  const n = _igMediaOf(_igPlanById(_igEditingId())).length;
+  if (!n && !confirm('올라온 시안이 없습니다.\n그래도 시안 검수를 요청할까요?')) return;
+  _igPlanSave('visual');
 }
 
 function _igPlanReject() {
@@ -1135,6 +1147,198 @@ function _igVoicePolishHtml() {
       + '<div style="color:#64748b;margin-top:5px;white-space:pre-wrap">원문: ' + _igEsc(kept) + '</div>');
   }
   return '';
+}
+
+/* ── 🎨 시안(미디어) — 문서 3단계의 앞 두 조각 ─────────────────────────────
+   "미디어 생성 → 2차 승인 → 자동 업로드" 중 **미디어와 2차 승인**까지만 여기서 한다.
+   자동 업로드(Graph API)는 계정 연결(igUserId·fbPageId·서버 토큰)이 되어야 붙는다.
+
+   저장 모양
+     plan.media = [{id, name, kind:'image'|'video', url, storagePath, size, by, at}]
+   ⚠ 파일 자체는 **Firebase Storage** 에 둔다. base64 로 기획안에 넣으면 1MB 문서 한도를
+     넘겨 조용히 저장이 실패한다(CLAUDE.md '인라인 첨부 = 유실 위험 클래스').
+   ⚠ 올리자마자 **바로 Firestore 에 적는다.** [저장] 을 기다리면 창을 닫았을 때
+     Storage 에만 파일이 남고 화면에서는 사라진다.
+   ⚠ _igPlanCollect() 는 media 를 담지 않는다 → [저장] 이 시안을 덮어쓰지 않는다. 그대로 둘 것.
+   ⚠ '목록에서 빼기' 는 **Storage 파일을 지우지 않는다.** 사람이 올린 것을 되돌릴 수 없게
+     없애지 않는다 — 잘못 뺐으면 링크로 다시 찾을 수 있다.                                */
+
+const IG_MEDIA_MAX = 20 * 1024 * 1024;   // 한 파일 20MB
+const IG_MEDIA_MAX_N = 10;               // 캐러셀 최대치에 맞춘다
+
+function _igMediaOf(plan) { return Array.isArray(plan && plan.media) ? plan.media : []; }
+const _igMediaKind = (t) => (String(t || '').indexOf('video') === 0 ? 'video' : 'image');
+function _igMediaSize(n) {
+  n = Number(n) || 0;
+  return n >= 1048576 ? ((n / 1048576).toFixed(1) + 'MB') : (Math.max(1, Math.round(n / 1024)) + 'KB');
+}
+
+/* 파일 고르기와 끌어다 놓기가 **같은 함수**로 모인다 (CLAUDE.md 공용 부품 규칙). */
+async function _igMediaDrop(input) {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  const id = _igEditingId();
+  if (!id) { alert('먼저 [💾 저장] 으로 기획안을 만든 뒤 시안을 올려 주세요.'); return; }
+  const files = Array.from((input && input.files) || []);
+  if (!files.length) return;
+  if (typeof window._storageUploadFile !== 'function' && typeof window._storageUploadDataUrl !== 'function') {
+    alert('파일 저장소(Storage)가 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요.');
+    return;
+  }
+  const have = _igMediaOf(_igPlanById(id)).length;
+  if (have + files.length > IG_MEDIA_MAX_N) {
+    alert('시안은 최대 ' + IG_MEDIA_MAX_N + '장까지입니다. 지금 ' + have + '장 올려져 있습니다.');
+    return;
+  }
+  const big = files.filter(f => f.size > IG_MEDIA_MAX);
+  if (big.length) {
+    alert('한 파일당 20MB까지 올릴 수 있습니다:\n' + big.map(f => f.name + ' (' + _igMediaSize(f.size) + ')').join('\n'));
+    return;
+  }
+
+  window._criticalSaving = true;
+  try { _showSavingOverlay('시안 올리는 중입니다', '완료 전엔 새로고침이나 창을 닫지 마세요.'); } catch (_) {}
+  const me = _igMe();
+  const at = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const added = [];
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      try { _setSavingOverlayText('시안 올리는 중 (' + (i + 1) + '/' + files.length + ')', _igEsc(f.name)); } catch (_) {}
+      const safe = String(f.name || 'media').replace(/[^\w.\-가-힣]+/g, '_').slice(-60);
+      const path = 'ig/' + id + '/' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36) + '-' + safe;
+      // ⚠ 영상·큰 파일은 **원본 바이트**로 올린다. data_url 은 base64 로 1.33배 부풀어
+      //   브라우저 메모리에 통째로 올라간다(index.html _storageUploadFile 주석과 같은 이유).
+      let url;
+      if (typeof window._storageUploadFile === 'function') {
+        url = await window._storageUploadFile(path, f);
+      } else {
+        const dataUrl = await new Promise((res, rej) => {
+          const r = new FileReader();
+          r.onload = () => res(r.result); r.onerror = () => rej(new Error('파일을 읽지 못했습니다: ' + f.name));
+          r.readAsDataURL(f);
+        });
+        url = await window._storageUploadDataUrl(path, dataUrl, f.type || undefined);
+      }
+      if (!url) throw new Error('업로드가 끝나고도 주소를 받지 못했습니다: ' + f.name);
+      added.push({
+        id: 'm' + Date.now().toString(36) + i.toString(36) + Math.floor(Math.random() * 1296).toString(36),
+        name: f.name || safe, kind: _igMediaKind(f.type), url: url, storagePath: path,
+        size: f.size || 0, by: me, at: at
+      });
+    }
+    // 올린 것을 **바로** 기획안에 적는다 (트랜잭션 — 서버 워커와 같이 쓰는 문서다)
+    try { _setSavingOverlayText('시안 기록 중입니다', '잠시만 기다려 주세요.'); } catch (_) {}
+    const next = await _igMutateArr('igPlans', (arr) => {
+      const i = arr.findIndex(x => x && String(x.id) === String(id));
+      if (i < 0) throw new Error('기획안을 서버에서 찾지 못했습니다 — 새로고침 후 다시 시도해 주세요');
+      const cur = arr[i];
+      arr[i] = Object.assign({}, cur, { media: _igMediaOf(cur).concat(added), updatedAt: at, updatedBy: me });
+      return arr;
+    });
+    window._IG.plans = next;
+    _igMediaPaint();
+    _igPaintBody();
+    showNotif('🎨 시안 ' + added.length + '개를 올렸습니다', 'success');
+  } catch (e) {
+    console.error('[IG] 시안 업로드 실패', e);
+    alert('시안을 올리지 못했습니다:\n' + ((e && e.message) || e)
+      + (added.length ? ('\n\n' + added.length + '개는 저장소에 올라갔지만 기획안에 기록하지 못했습니다. 다시 시도해 주세요.') : ''));
+  } finally {
+    window._criticalSaving = false;
+    try { _hideSavingOverlay(); } catch (_) {}
+    if (input && 'value' in input) { try { input.value = ''; } catch (_) {} }
+  }
+}
+
+/* 목록에서만 뺀다 — Storage 의 파일은 그대로 둔다 (잘못 뺐을 때 되찾을 수 있게). */
+async function _igMediaRemove(mid) {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  const id = _igEditingId();
+  if (!id) return;
+  const m = _igMediaOf(_igPlanById(id)).filter(x => x && x.id === mid)[0];
+  if (!m) return;
+  if (!confirm('이 시안을 목록에서 뺄까요?\n\n' + (m.name || '') + '\n\n(파일 자체는 저장소에 남습니다)')) return;
+  const at = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  try {
+    const next = await _igMutateArr('igPlans', (arr) => {
+      const i = arr.findIndex(x => x && String(x.id) === String(id));
+      if (i < 0) throw new Error('기획안을 서버에서 찾지 못했습니다');
+      arr[i] = Object.assign({}, arr[i], {
+        media: _igMediaOf(arr[i]).filter(x => !(x && x.id === mid)), updatedAt: at, updatedBy: _igMe()
+      });
+      return arr;
+    });
+    window._IG.plans = next;
+    _igMediaPaint(); _igPaintBody();
+    showNotif('목록에서 뺐습니다 — 파일은 저장소에 남아 있습니다', 'info');
+  } catch (e) { alert('빼지 못했습니다: ' + ((e && e.message) || e)); }
+}
+
+function _igMediaPaint() {
+  const h = document.getElementById('ig-media-box');
+  if (h) h.innerHTML = _igMediaListHtml(_igPlanById(_igEditingId()));
+  const r = document.getElementById('ig-review-box');
+  if (r) r.innerHTML = _igReviewHtml(_igPlanById(_igEditingId()));
+}
+
+function _igMediaThumbHtml(m, big) {
+  const side = big ? 148 : 92;
+  const box = 'width:' + side + 'px;height:' + side + 'px;border-radius:9px;object-fit:cover;background:#f1f5f9;display:block';
+  if (m.kind === 'video') {
+    return '<video src="' + _igEsc(m.url) + '" style="' + box + '" muted playsinline preload="metadata"></video>';
+  }
+  return '<img src="' + _igEsc(m.url) + '" alt="' + _igEsc(m.name) + '" style="' + box + '" loading="lazy">';
+}
+
+function _igMediaListHtml(plan) {
+  const list = _igMediaOf(plan);
+  if (!list.length) {
+    return '<div style="font-size:11.5px;color:#94a3b8;padding:4px 0">아직 올린 시안이 없습니다.</div>';
+  }
+  return '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:2px">' + list.map(function (m) {
+    return '<div style="width:92px">'
+      + '<a href="' + _igEsc(m.url) + '" target="_blank" rel="noopener noreferrer">' + _igMediaThumbHtml(m, false) + '</a>'
+      + '<div style="font-size:10px;color:#64748b;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + _igEsc(m.name) + '">'
+      + (m.kind === 'video' ? '🎬 ' : '') + _igEsc(m.name) + '</div>'
+      + '<div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;color:#94a3b8">'
+      + '<span>' + _igMediaSize(m.size) + '</span>'
+      + '<button type="button" onclick="_igMediaRemove(\'' + _igEsc(m.id) + '\')" style="border:none;background:none;color:#b91c1c;cursor:pointer;font-size:10px;padding:0">빼기</button>'
+      + '</div></div>';
+  }).join('') + '</div>';
+}
+
+function _igMediaSectionHtml(d) {
+  const isNew = !d || !d.id;
+  const dz = 'border:1.5px dashed #cbd5e1;border-radius:10px;padding:10px 12px;background:#f8fafc;transition:border-color .12s,background .12s';
+  return '<div style="border-top:1px solid #f1f5f9;margin:14px 0 12px;padding-top:12px">'
+    + '<div style="font-size:12px;font-weight:800;color:#be185d;margin-bottom:9px">🎨 시안 (이미지 · 영상)'
+    + '<span style="color:#94a3b8;font-weight:500;font-size:11px"> · 2차 검수에 이 파일이 올라갑니다</span></div>'
+    + (isNew
+      ? '<div style="font-size:11.5px;color:#94a3b8">기획안을 먼저 [💾 저장] 하면 시안을 올릴 수 있습니다.</div>'
+      : ('<div data-dropzone="_igMediaDrop" style="' + dz + '">'
+        + '<input type="file" id="ig-media-input" accept="image/*,video/*" multiple onchange="_igMediaDrop(this)" style="font-size:12px">'
+        + '<div style="font-size:11px;color:#94a3b8;margin-top:6px;text-align:center;pointer-events:none">여기로 끌어다 놓아도 됩니다 · 한 파일 20MB · 최대 ' + IG_MEDIA_MAX_N + '장</div>'
+        + '</div>'
+        + '<div id="ig-media-box" style="margin-top:9px">' + _igMediaListHtml(d) + '</div>'))
+    + '</div>';
+}
+
+/* 2차 검수 화면 — 상태가 '시안 검수 대기' 일 때만 크게 보여 준다. */
+function _igReviewHtml(plan) {
+  if (!plan || plan.status !== 'visual') return '';
+  const list = _igMediaOf(plan);
+  const head = '<div style="font-size:12.5px;font-weight:800;color:#86198f;margin-bottom:8px">🔍 시안 검수 (2차)</div>';
+  const body = list.length
+    ? ('<div style="display:flex;flex-wrap:wrap;gap:10px">'
+        + list.map(m => '<a href="' + _igEsc(m.url) + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none">'
+          + _igMediaThumbHtml(m, true)
+          + '<div style="font-size:10.5px;color:#64748b;width:148px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'
+          + _igEsc(m.name) + '</div></a>').join('')
+        + '</div>'
+        + '<div style="font-size:11.5px;color:#86198f;margin-top:9px">위 ' + list.length + '개 시안과 아래 카피를 같이 보고 '
+        + '<b>[✅ 시안 승인 (2차)]</b> 또는 <b>[반려]</b> 를 눌러 주세요. 눌러서 원본 크기로 볼 수 있습니다.</div>')
+    : '<div style="font-size:11.5px;color:#b91c1c">⚠️ 올라온 시안이 없습니다 — 아래에서 올린 뒤 검수해 주세요.</div>';
+  return '<div style="background:#fdf4ff;border:1px solid #f5d0fe;border-radius:10px;padding:12px 14px;margin-bottom:12px">' + head + body + '</div>';
 }
 
 /* 기획안 창에서 '지금 고른 제품에 어떤 보이스가 걸리는지' 보여 준다 */
