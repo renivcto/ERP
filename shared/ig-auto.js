@@ -389,10 +389,20 @@ function openIgPlan(id) {
       + '<button type="button" id="ig-ai-btn" onclick="_igAiRequest()" style="margin-left:auto;background:linear-gradient(135deg,#be185d,#7c3aed);color:#fff;border:none;padding:7px 14px;border-radius:8px;font-size:12px;font-weight:800;cursor:pointer">✨ AI 로 다시 기획</button>'
       + '</div>'
       + '<div id="ig-ai-panel"></div>'
+      /* ⚠ 아래 네 칸이 **실제로 발행되는 내용**이다. '마음에 안 들 때만 적는 칸' 으로
+         오해하면 비워 둔 채 승인이 나고, 발행할 글이 없어진다(2026-12-09 질문).
+         머리말로 못박는다 — 문구를 흐리게 바꾸지 말 것. */
+      + '<div style="border-top:1px dashed #e2e8f0;margin:13px 0 11px;padding-top:12px">'
+      + '<div style="font-size:12px;font-weight:800;color:#0f172a;margin-bottom:3px">✅ 최종 기획안 '
+      + '<span style="color:#be185d">· 이대로 발행됩니다</span></div>'
+      + '<div style="font-size:11px;color:#94a3b8;line-height:1.6;margin-bottom:9px">'
+      + '위에서 고른 안이 그대로 들어와 있습니다. <b>비워 두면 안 됩니다</b> — '
+      + '고칠 곳이 있으면 여기서 직접 고쳐 쓰시고 [저장] 하세요.</div>'
       + fld('후킹 문구', '<input id="ig-p-hook" style="' + inp + '" value="' + _igEsc(d.hook || '') + '" placeholder="첫 줄에서 멈추게 하는 한 문장">')
       + fld('본문 캡션', '<textarea id="ig-p-caption" style="' + inp + ';min-height:100px;resize:vertical">' + _igEsc(d.caption || '') + '</textarea>')
       + fld('해시태그', '<textarea id="ig-p-tags" style="' + inp + ';min-height:48px;resize:vertical" placeholder="#스킨케어 #속건조">' + _igEsc(d.hashtags || '') + '</textarea>')
       + fld('비주얼 디렉팅 / 릴스 콘티', '<textarea id="ig-p-visual" style="' + inp + ';min-height:84px;resize:vertical" placeholder="구도·색감·소품, 또는 장면별 구성">' + _igEsc(d.visual || '') + '</textarea>')
+      + '</div>'
       + '</div>'
       + _igMediaSectionHtml(d)))
     + (Array.isArray(d.log) && d.log.length ? ('<div style="border-top:1px solid #f1f5f9;padding-top:11px">'
@@ -671,20 +681,28 @@ function _igAiPaint(plan) {
     return;
   }
   const cut = (v, n) => { const t = String(v == null ? '' : v); return _igEsc(t.slice(0, n)) + (t.length > n ? '…' : ''); };
+  const curHook = String((plan && plan.hook) || '').trim();
   el.innerHTML = '<div style="margin-bottom:11px">'
     + '<div style="font-size:11.5px;color:#64748b;margin-bottom:7px">'
     + 'AI 기획 ' + res.length + '안' + (ai.model ? ' <span style="color:#cbd5e1">· ' + _igEsc(ai.model) + '</span>' : '')
-    + ' — <b>1안이 아래 칸에 올라가 있습니다.</b> 다른 안으로 바꾸려면 [이 안 쓰기] 를 누르고 [저장] 하세요.</div>'
+    + ' — 아래 <b>최종 기획안</b>에 들어갈 안을 고르는 곳입니다. 바꾸려면 [이 안 쓰기] 를 누르고 [저장] 하세요.</div>'
+    /* 지금 아래 칸에 들어가 있는 안을 표시한다 — 같은 글이 두 번 보여 헷갈린다는 지적(2026-12-09).
+       판정은 후킹 문구로 한다. 사람이 손으로 고쳤으면 어느 것도 안 맞고, 그게 맞다(=사람 글이다). */
     + res.map(function (r, i) {
-        return '<div style="border:1px solid #e9d5ff;border-radius:9px;padding:10px 12px;margin-bottom:7px;background:#fefcff">'
+        const on = !!curHook && String(r.hook == null ? '' : r.hook).trim() === curHook;
+        return '<div style="border:1px solid ' + (on ? '#be185d' : '#e9d5ff') + ';border-radius:9px;padding:10px 12px;'
+          + 'margin-bottom:7px;background:' + (on ? '#fff1f7' : '#fefcff') + '">'
           + '<div style="display:flex;align-items:flex-start;gap:9px">'
           + '<div style="flex:1;min-width:0">'
+          + (on ? '<div style="font-size:10.5px;font-weight:800;color:#be185d;margin-bottom:3px">✓ 지금 최종 기획안에 들어가 있는 안</div>' : '')
           + '<div style="font-size:12.5px;font-weight:800;color:#0f172a;line-height:1.5">' + _igEsc(r.hook || '') + '</div>'
           + '<div style="font-size:11.5px;color:#475569;margin-top:4px;line-height:1.6;white-space:pre-wrap">' + cut(r.caption, 180) + '</div>'
           + (r.hashtags ? '<div style="font-size:11px;color:#2563eb;margin-top:4px">' + _igEsc(r.hashtags) + '</div>' : '')
           + (r.visual ? '<div style="font-size:11px;color:#86198f;margin-top:4px">🎬 ' + cut(r.visual, 120) + '</div>' : '')
           + '</div>'
-          + '<button type="button" onclick="_igAiApply(' + i + ')" style="flex-shrink:0;background:#7c3aed;color:#fff;border:none;padding:7px 13px;border-radius:7px;font-size:11.5px;font-weight:800;cursor:pointer">이 안 쓰기</button>'
+          + (on
+              ? '<span style="flex-shrink:0;background:#fce7f3;color:#be185d;border:1px solid #fbcfe8;padding:7px 13px;border-radius:7px;font-size:11.5px;font-weight:800">✓ 사용 중</span>'
+              : '<button type="button" onclick="_igAiApply(' + i + ')" style="flex-shrink:0;background:#7c3aed;color:#fff;border:none;padding:7px 13px;border-radius:7px;font-size:11.5px;font-weight:800;cursor:pointer">이 안 쓰기</button>')
           + '</div></div>';
       }).join('')
     + '</div>';
