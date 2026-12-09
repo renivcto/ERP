@@ -325,6 +325,17 @@ function _igProductPick() {
   _igVoiceHintPaint();
 }
 
+/* 승인 단계부터 창 맨 위에 뜨는 한 줄 — 무엇을 승인하는지는 알아야 한다. */
+function _igPlanHeadHtml(d) {
+  const med = IG_MEDIA[d.mediaType] || d.mediaType || '-';
+  return '<div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;'
+    + 'background:#f8fafc;border:1px solid #eef2f7;border-radius:9px;padding:9px 12px;margin-bottom:12px">'
+    + '<b style="color:#0f172a;font-size:13px">' + _igEsc(d.title || '(제목 없음)') + '</b>'
+    + (d.product ? '<span style="font-size:11.5px;font-weight:700;color:#be185d">' + _igEsc(d.product) + '</span>' : '')
+    + '<span style="font-size:11.5px;color:#94a3b8;margin-left:auto">' + _igEsc(d.targetDate || '-') + ' · ' + _igEsc(med) + '</span>'
+    + '</div>';
+}
+
 function openIgPlan(id) {
   const S = window._IG;
   const p = id ? S.plans.find(x => x && String(x.id) === String(id)) : null;
@@ -337,6 +348,11 @@ function openIgPlan(id) {
   const fld = (label, inner, hint) => '<div style="margin-bottom:11px">'
     + '<div style="font-size:11.5px;font-weight:700;color:#475569;margin-bottom:4px">' + label
     + (hint ? ' <span style="color:#94a3b8;font-weight:500">' + hint + '</span>' : '') + '</div>' + inner + '</div>';
+  /* '기획 요청' 상자는 **사람이 요청을 적는 동안에만** 보인다(2026-12-09 지시).
+     반려된 건도 보여 준다 — 기획 방향을 고쳐 다시 돌릴 수 있어야 한다.
+     ⚠ 상자가 빠지면 입력칸도 사라진다 → `_igPlanCollect()` 가 **없는 칸은 담지 않아야**
+       [저장] 이 제목·게시일·제품을 빈 값으로 덮지 않는다. 그 분기를 지우지 말 것. */
+  const reqOpen = isNew || _igStatusKey(d) === 'requested' || _igStatusKey(d) === 'rejected';
   const medOpts = Object.keys(IG_MEDIA).map(k =>
     '<option value="' + k + '"' + (d.mediaType === k ? ' selected' : '') + '>' + IG_MEDIA[k] + '</option>').join('');
 
@@ -351,9 +367,10 @@ function openIgPlan(id) {
     + '<button onclick="closeIgPlan()" style="background:#fff;border:1px solid #e2e8f0;border-radius:50%;width:28px;height:28px;cursor:pointer;color:#64748b">✕</button></span>'
     + '</div>'
     + '<div style="padding:16px 20px;max-height:calc(100vh - 210px);overflow-y:auto">'
+    + (reqOpen ? '' : _igPlanHeadHtml(d))
     + '<div id="ig-review-box">' + _igReviewHtml(d) + '</div>'
     /* ① 기획 요청 — **사람이 적는 칸**. 저장하면 AI 기획이 바로 시작된다. */
-    + '<div style="border:1px solid #fed7aa;background:#fffbf5;border-radius:11px;padding:12px 13px 2px">'
+    + (!reqOpen ? '' : ('<div style="border:1px solid #fed7aa;background:#fffbf5;border-radius:11px;padding:12px 13px 2px">'
     + '<div style="font-size:11.5px;font-weight:800;color:#9a3412;margin-bottom:9px">📝 기획 요청'
     + ' <span style="color:#c2410c;font-weight:600">· 사람이 적습니다</span></div>'
     + '<div style="display:grid;grid-template-columns:1fr 150px 130px;gap:10px">'
@@ -363,7 +380,7 @@ function openIgPlan(id) {
     + '</div>'
     + fld('대상 제품', _igProductFieldHtml(d.product, inp))
     + fld('핵심 기획 방향', '<textarea id="ig-p-brief" style="' + inp + ';min-height:72px;resize:vertical" placeholder="타겟 피부 고민, 시즌, 강조할 소구점(성분/효능), 레퍼런스 등">' + _igEsc(d.brief || '') + '</textarea>')
-    + '</div>'
+    + '</div>'))
     /* ② AI 기획안 — 새 요청에는 아직 없다. 칸을 안 그려야 '뭘 더 적어야 하나' 로 헷갈리지 않는다. */
     + (isNew ? _igPlanNewHintHtml() : (
         '<div style="border-top:1px solid #f1f5f9;margin:14px 0 12px;padding-top:12px">'
@@ -395,7 +412,6 @@ function openIgPlan(id) {
      전역은 화면 표시용으로만 남긴다. */
   ov.dataset.planId = isNew ? '' : String(d.id);
   window._IG.sel = isNew ? null : String(d.id);
-  window._IG._aiOpen = false;          // 창을 열 때는 늘 접힌 상태 (승인 화면을 깨끗하게)
   _igAiPaint(d);
   _igAiPollStart();
   setTimeout(() => { const t = document.getElementById('ig-p-title'); if (t) t.focus(); }, 60);
@@ -440,13 +456,24 @@ function _igPlanActionsHtml(isNew, d) {
   return out;
 }
 
+/* 🚨 **화면에 없는 칸은 담지 않는다.**
+   '기획 요청' 상자는 승인 단계부터 창에서 빠진다. 그때도 빈 문자열을 담아 돌려주면
+   `Object.assign({}, cur, f, …)` 에서 f 가 이겨 **제목·게시일·형식·제품·기획 방향이
+   통째로 지워진다.** (media 를 안 담는 것과 같은 이유 — CLAUDE.md 시안 항목 참고.)
+   ⚠ 이 분기를 '간단히' 돌려놓지 말 것. 증상이 '저장했더니 제목이 사라짐' 이다. */
 function _igPlanCollect() {
-  return {
-    title: _igVal('ig-p-title'), targetDate: _igVal('ig-p-date'),
-    mediaType: _igVal('ig-p-media') || 'feed', product: _igVal('ig-p-product'),
-    brief: _igVal('ig-p-brief'), hook: _igVal('ig-p-hook'),
-    caption: _igVal('ig-p-caption'), hashtags: _igVal('ig-p-tags'), visual: _igVal('ig-p-visual')
+  const out = {};
+  const put = (key, id, dflt) => {
+    const e = document.getElementById(id);
+    if (!e) return;                                  // 칸이 없다 = 건드리지 않는다
+    out[key] = String(e.value == null ? '' : e.value).trim() || (dflt || '');
   };
+  put('title', 'ig-p-title');       put('targetDate', 'ig-p-date');
+  put('mediaType', 'ig-p-media', 'feed'); put('product', 'ig-p-product');
+  put('brief', 'ig-p-brief');       put('hook', 'ig-p-hook');
+  put('caption', 'ig-p-caption');   put('hashtags', 'ig-p-tags');
+  put('visual', 'ig-p-visual');
+  return out;
 }
 
 /* opts.keepOpen — 저장 뒤 창을 닫지 않고 **새로 생긴 id 를 창에 심는다**(요청 저장 → AI 기획).
@@ -457,7 +484,8 @@ async function _igPlanSave(nextStatus, note, opts) {
   const id = _igEditingId();
   if (id === null) { showNotif('저장할 기획안 창이 열려 있지 않습니다', 'warning'); return ''; }
   const f = _igPlanCollect();
-  if (!f.title) { alert('기획 제목을 입력하세요'); return ''; }
+  // 제목 칸이 화면에 있을 때만 검사한다 — 없으면 저장된 제목이 그대로 남는다
+  if (document.getElementById('ig-p-title') && !f.title) { alert('기획 제목을 입력하세요'); return ''; }
   let newId = '';
   const me = _igMe();
   const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
@@ -642,26 +670,8 @@ function _igAiPaint(plan) {
       + '결과가 비어 있습니다. 다시 생성해 보세요.</div>';
     return;
   }
-  /* ⚠ **기획 요청 단계를 지나면 3안 목록을 접는다.** 승인하는 사람은 아래 칸에 올라간
-     기획안 하나만 보면 된다 — 긴 카드 셋이 깔려 있으면 정작 볼 것을 못 본다(2026-12-09 지시).
-     ⚠ 지우지는 않는다. 2·3안으로 바꾸는 길이 여기뿐이라, 한 줄 버튼으로 펴진다. */
-  if (_igStatusKey(plan) !== 'requested' && !window._IG._aiOpen) {
-    const other = Math.max(0, res.length - 1);
-    el.innerHTML = '<div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:11px">'
-      + '<button type="button" onclick="_igAiToggle()" style="background:#faf5ff;border:1px solid #e9d5ff;'
-      + 'color:#7c3aed;padding:6px 12px;border-radius:8px;font-size:11.5px;font-weight:700;cursor:pointer">'
-      + '▸ AI 가 쓴 다른 안 보기 (' + other + ')</button>'
-      + '<span style="font-size:11px;color:#94a3b8">아래 칸이 지금 올라가 있는 기획안입니다</span>'
-      + '</div>';
-    return;
-  }
   const cut = (v, n) => { const t = String(v == null ? '' : v); return _igEsc(t.slice(0, n)) + (t.length > n ? '…' : ''); };
   el.innerHTML = '<div style="margin-bottom:11px">'
-    + (_igStatusKey(plan) !== 'requested'
-        ? ('<button type="button" onclick="_igAiToggle()" style="background:#faf5ff;border:1px solid #e9d5ff;'
-           + 'color:#7c3aed;padding:6px 12px;border-radius:8px;font-size:11.5px;font-weight:700;cursor:pointer;margin-bottom:8px">'
-           + '▾ 다른 안 접기</button>')
-        : '')
     + '<div style="font-size:11.5px;color:#64748b;margin-bottom:7px">'
     + 'AI 기획 ' + res.length + '안' + (ai.model ? ' <span style="color:#cbd5e1">· ' + _igEsc(ai.model) + '</span>' : '')
     + ' — <b>1안이 아래 칸에 올라가 있습니다.</b> 다른 안으로 바꾸려면 [이 안 쓰기] 를 누르고 [저장] 하세요.</div>'
@@ -678,12 +688,6 @@ function _igAiPaint(plan) {
           + '</div></div>';
       }).join('')
     + '</div>';
-}
-
-/* 접힌 3안을 폈다 접었다 한다. 창을 닫으면 다시 접힌 상태로 돌아간다. */
-function _igAiToggle() {
-  window._IG._aiOpen = !window._IG._aiOpen;
-  _igAiPaint(_igPlanById(_igEditingId()));
 }
 
 /* 폴링 — 창이 열려 있고 대기 중일 때만 돈다. 창을 닫으면 멈춘다. */
@@ -739,11 +743,16 @@ async function _igAiPollTick() {
 async function _igAiRequest(quiet) {
   if (typeof requireWrite === 'function' && !requireWrite()) return false;
   const f = _igPlanCollect();
-  if (!f.title) { alert('기획 제목을 먼저 입력하세요'); return false; }
-  if (!f.product && !f.brief) { alert('대상 제품이나 핵심 기획 방향 중 하나는 적어야 합니다.\n무엇을 쓸지 알려 주셔야 기획을 할 수 있습니다.'); return false; }
-
   let id = _igEditingId();
   if (id === null) { showNotif('기획안 창이 열려 있지 않습니다', 'warning'); return false; }
+  /* ⚠ 요청 상자가 화면에서 빠진 단계(승인 대기 등)에서 [AI 로 다시 기획] 을 눌러도 되게,
+     화면에 없는 값은 **저장된 기획안**에서 가져온다. 안 그러면 '제목을 먼저 입력하세요' 로 막힌다. */
+  const p0 = id ? _igPlanById(id) : null;
+  const pick = (k) => (f[k] != null ? f[k] : ((p0 && p0[k]) || ''));
+  const inTitle = pick('title'), inProduct = pick('product'), inBrief = pick('brief');
+  const inMedia = pick('mediaType') || 'feed', inDate = pick('targetDate');
+  if (!inTitle) { alert('기획 제목을 먼저 입력하세요'); return false; }
+  if (!inProduct && !inBrief) { alert('대상 제품이나 핵심 기획 방향 중 하나는 적어야 합니다.\n무엇을 쓸지 알려 주셔야 기획을 할 수 있습니다.'); return false; }
   // 새 기획안이면 먼저 저장해 id 를 만든다 (서버가 읽을 수 있어야 하므로).
   // ⚠ 예전엔 여기서 '다시 열고 눌러 주세요' 로 끊었다 — 그래서 시작 버튼이 없어 보였다.
   if (!id) {
@@ -754,15 +763,15 @@ async function _igAiRequest(quiet) {
   const me = _igMe();
   const cfg = window._IG.config || {};
   // 전체(공통) + 제품별 브랜드 보이스를 **지금 합쳐 굳힌다**. 서버는 input 만 읽는다.
-  const vo = _igVoiceResolve(cfg, f.product);
+  const vo = _igVoiceResolve(cfg, inProduct);
   const req = {
     status: 'queued', n: IG_AI_VARIANTS,
     requestedAt: Date.now(), requestedBy: me,
     result: [], error: '',
     // 서버가 그대로 쓸 입력 — 여기서 굳혀 두면 나중에 설정이 바뀌어도 이 요청의 조건은 남는다
     input: {
-      title: f.title, product: f.product, brief: f.brief,
-      mediaType: f.mediaType, targetDate: f.targetDate,
+      title: inTitle, product: inProduct, brief: inBrief,
+      mediaType: inMedia, targetDate: inDate,
       brandTone: vo.brandTone, hashtags: vo.hashtags, ngWords: vo.ngWords,
       voiceScope: vo.scope   // 기록용 — 어느 보이스가 걸렸는지 나중에 알 수 있게
     }
