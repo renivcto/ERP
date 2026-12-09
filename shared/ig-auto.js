@@ -13,8 +13,11 @@
       통째로 덮으면 그 사이 들어온 것이 사라진다(pushOutbox 와 같은 함정).
 
    기획안 상태 흐름 (문서의 2단계 Human-in-the-Loop 그대로):
-     draft → review → approved → visual → ready → published
+     requested → review → approved → visual → ready → published
      어느 단계에서든 rejected 로 갈 수 있고, 반려 사유를 남긴다.
+   사람은 **기획 요청**(제목·날짜·형식·제품·기획 방향)까지만 적는다. 저장하면 AI 가 바로
+   카피를 쓰고, 끝나면 1안을 올린 채 스스로 review 로 넘어간다(_igAiAutoAdopt).
+   ⚠ 옛 'draft'('작성 중')는 데이터에 그대로 두고 읽을 때만 requested 로 본다 — _igStatusKey.
 
    호스트가 준비할 것: #igauto-root, window._firebaseDb/_firestoreDoc/
      _firestoreGetDocFromServer/_firestoreSetDoc/_firestoreRunTransaction,
@@ -31,7 +34,8 @@ window._IG = window._IG || {
 
 /* ── 상태 정의 — 라벨·색·다음 단계를 한 곳에서 (화면마다 따로 적지 않는다) ── */
 const IG_STATUS = {
-  draft:     { label: '작성 중',       bg: '#f1f5f9', fg: '#475569', bd: '#e2e8f0' },
+  requested: { label: '기획 요청',     bg: '#fff7ed', fg: '#9a3412', bd: '#fed7aa' },
+  draft:     { label: '기획 요청',     bg: '#fff7ed', fg: '#9a3412', bd: '#fed7aa' },  // 옛 기록용 별칭
   review:    { label: '기획 승인 대기', bg: '#fef9c3', fg: '#854d0e', bd: '#fde68a' },
   approved:  { label: '기획 승인됨',    bg: '#dbeafe', fg: '#1e40af', bd: '#bfdbfe' },
   visual:    { label: '시안 검수 대기', bg: '#fae8ff', fg: '#86198f', bd: '#f5d0fe' },
@@ -39,7 +43,15 @@ const IG_STATUS = {
   published: { label: '발행됨',         bg: '#dcfce7', fg: '#166534', bd: '#bbf7d0' },
   rejected:  { label: '반려',           bg: '#fee2e2', fg: '#b91c1c', bd: '#fecaca' }
 };
-const IG_FLOW = ['draft', 'review', 'approved', 'visual', 'ready', 'published'];
+const IG_FLOW = ['requested', 'review', 'approved', 'visual', 'ready', 'published'];
+
+/* 옛 기획안은 status 가 'draft'('작성 중') 다. **데이터를 고치지 않고** 읽을 때만 '기획 요청'
+   으로 본다 — 마이그레이션은 되돌릴 수 없고, 이름이 바뀐 것뿐이라 고칠 이유가 없다.
+   ⚠ 상태를 보고 분기하는 곳은 `p.status` 가 아니라 **전부 이 함수**를 쓴다. */
+function _igStatusKey(p) {
+  const st = (p && typeof p === 'object') ? String(p.status || '') : String(p || '');
+  return (!st || st === 'draft') ? 'requested' : st;
+}
 const IG_MEDIA = { feed: '피드', reels: '릴스', carousel: '캐러셀', story: '스토리' };
 
 const _igEsc = (s) => String(s == null ? '' : s)
@@ -132,6 +144,8 @@ async function _igLoad(force) {
     S.config = Object.assign({}, IG_CONFIG_DEFAULT, (c.val && typeof c.val === 'object') ? c.val : {});
     S.ts = Math.max(p.ts || 0, a.ts || 0, c.ts || 0);
     S.loadedAt = Date.now();
+    // 창을 닫아 둔 사이 AI 가 끝난 것들을 '기획 승인 대기' 로 따라잡는다 (멱등)
+    try { await _igAutoAdoptScan(); } catch (e) { console.warn('[IG] autoAdoptScan', e); }
   } finally { S.loading = false; }
 }
 
@@ -191,7 +205,7 @@ function _igPaintBody() {
 
 /* ── 1) 콘텐츠 기획 ───────────────────────────────────────────────────── */
 function _igStatusChip(st) {
-  const s = IG_STATUS[st] || IG_STATUS.draft;
+  const s = IG_STATUS[st] || IG_STATUS.requested;
   return '<span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:800;'
     + 'background:' + s.bg + ';color:' + s.fg + ';border:1px solid ' + s.bd + '">' + s.label + '</span>';
 }
@@ -199,7 +213,7 @@ function _igStatusChip(st) {
 function _igPlansHtml() {
   const S = window._IG;
   const counts = { all: S.plans.length };
-  Object.keys(IG_STATUS).forEach(k => { counts[k] = S.plans.filter(p => p && (p.status || 'draft') === k).length; });
+  Object.keys(IG_STATUS).forEach(k => { counts[k] = S.plans.filter(p => p && _igStatusKey(p) === k).length; });
   const chip = (k, label) => {
     const on = S.filter === k;
     return '<button type="button" onclick="_igFilter(\'' + k + '\')" style="padding:5px 12px;border-radius:999px;'
@@ -208,11 +222,12 @@ function _igPlansHtml() {
       + '">' + label + ' ' + (counts[k] || 0) + '</button>';
   };
   let list = S.plans.slice();
-  if (S.filter !== 'all') list = list.filter(p => p && (p.status || 'draft') === S.filter);
+  if (S.filter !== 'all') list = list.filter(p => p && _igStatusKey(p) === S.filter);
   list.sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
 
   const rows = list.length ? list.map(p => {
-    const st = p.status || 'draft';
+    const st = _igStatusKey(p);
+    const aiBusy = p.ai && (p.ai.status === 'queued' || p.ai.status === 'running');
     const med = IG_MEDIA[p.mediaType] || p.mediaType || '-';
     return '<tr style="cursor:pointer" onclick="openIgPlan(\'' + _igEsc(p.id) + '\')">'
       + '<td style="text-align:center;white-space:nowrap">' + _igEsc(p.targetDate || '-') + '</td>'
@@ -222,7 +237,9 @@ function _igPlansHtml() {
       + '<td style="text-align:center;font-size:12px;color:#475569">' + _igEsc(med)
       + (_igMediaOf(p).length ? '<div style="font-size:10.5px;color:#be185d;font-weight:700;margin-top:2px">🎨 ' + _igMediaOf(p).length + '</div>' : '')
       + '</td>'
-      + '<td style="text-align:center">' + _igStatusChip(st) + '</td>'
+      + '<td style="text-align:center">' + _igStatusChip(st)
+      + (aiBusy ? '<div style="font-size:10.5px;color:#a21caf;font-weight:700;margin-top:3px">⏳ AI 기획 중</div>' : '')
+      + '</td>'
       + '<td style="text-align:center;font-size:11.5px;color:#64748b">' + _igEsc(p.owner || '-') + '</td>'
       + '</tr>';
   }).join('') : '<tr><td colspan="5" style="padding:30px;text-align:center;color:#94a3b8;font-size:12.5px">'
@@ -230,11 +247,11 @@ function _igPlansHtml() {
 
   return '<div class="card" style="padding:0;overflow:hidden">'
     + '<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:13px 16px;border-bottom:1px solid #f1f5f9">'
-    + chip('all', '전체') + chip('draft', '작성 중') + chip('review', '기획 승인 대기')
+    + chip('all', '전체') + chip('requested', '기획 요청') + chip('review', '기획 승인 대기')
     + chip('approved', '기획 승인됨') + chip('visual', '시안 검수') + chip('ready', '발행 대기')
     + chip('published', '발행됨') + chip('rejected', '반려')
     + '<button type="button" onclick="openIgPlan()" style="margin-left:auto;background:#be185d;color:#fff;border:none;'
-    + 'padding:8px 16px;border-radius:8px;font-size:12.5px;font-weight:800;cursor:pointer">+ 새 기획</button>'
+    + 'padding:8px 16px;border-radius:8px;font-size:12.5px;font-weight:800;cursor:pointer">+ 새 기획 요청</button>'
     + '</div>'
     + '<table class="tbl" style="width:100%"><thead><tr>'
     + '<th style="width:110px">게시 예정일</th><th style="text-align:left">기획안</th>'
@@ -242,8 +259,9 @@ function _igPlansHtml() {
     + '</tr></thead><tbody>' + rows + '</tbody></table>'
     + '</div>'
     + '<div style="margin-top:12px;font-size:11.5px;color:#94a3b8;line-height:1.7">'
-    + '📌 흐름: <b>작성 중</b> → 기획 승인 요청 → <b>기획 승인</b>(1차) → 시안 생성 → <b>시안 검수</b>(2차) → 발행 대기 → 발행<br>'
-    + '카피는 <b>✨ AI 초안 생성</b>이, 시안은 기획안 창에서 올린 이미지·영상이 2차 검수에 올라갑니다.<br>'
+    + '📌 흐름: 사람이 <b>기획 요청</b>을 적어 저장 → AI 가 기획을 써서 <b>기획 승인 대기</b>로 → <b>기획 승인</b>(1차) '
+    + '→ 시안 올리기 → <b>시안 검수</b>(2차) → 발행 대기 → 발행<br>'
+    + '요청을 저장하면 AI 기획이 <b>바로 시작</b>됩니다(보통 1분 이내). 1안이 자동으로 올라가고, 승인하는 분이 2·3안으로 바꿀 수 있습니다.<br>'
     + '<b>자동 발행</b>은 설정 탭에서 인스타그램 계정(IG User ID·페이스북 페이지)을 연결해야 붙습니다 — 지금은 발행을 사람이 하고 [발행 완료로 표시]를 누릅니다.'
     + '</div>';
 }
@@ -312,7 +330,7 @@ function openIgPlan(id) {
   const p = id ? S.plans.find(x => x && String(x.id) === String(id)) : null;
   if (id && !p) { showNotif('기획안을 찾을 수 없습니다', 'warning'); return; }
   const isNew = !p;
-  const d = p || { status: 'draft', mediaType: 'feed', targetDate: _igToday() };
+  const d = p || { status: 'requested', mediaType: 'feed', targetDate: _igToday() };
   const old = document.getElementById('ig-plan-overlay'); if (old) old.remove();
 
   const inp = 'width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;font-size:13px;box-sizing:border-box;font-family:inherit';
@@ -328,31 +346,38 @@ function openIgPlan(id) {
   ov.onclick = (e) => { if (e.target === ov) closeIgPlan(); };
   ov.innerHTML = '<div onclick="event.stopPropagation()" style="background:#fff;border-radius:14px;width:720px;max-width:96vw;box-shadow:0 20px 56px rgba(0,0,0,.33);overflow:hidden;margin:auto">'
     + '<div style="display:flex;align-items:center;justify-content:space-between;padding:15px 20px;background:linear-gradient(135deg,#fbcfe8,#c7d2fe)">'
-    + '<span style="font-size:15.5px;font-weight:800;color:#500724">📸 ' + (isNew ? '새 콘텐츠 기획' : '콘텐츠 기획') + '</span>'
-    + '<span style="display:flex;align-items:center;gap:9px">' + (isNew ? '' : _igStatusChip(d.status || 'draft'))
+    + '<span style="font-size:15.5px;font-weight:800;color:#500724">📸 ' + (isNew ? '새 기획 요청' : '콘텐츠 기획') + '</span>'
+    + '<span style="display:flex;align-items:center;gap:9px">' + (isNew ? '' : _igStatusChip(_igStatusKey(d)))
     + '<button onclick="closeIgPlan()" style="background:#fff;border:1px solid #e2e8f0;border-radius:50%;width:28px;height:28px;cursor:pointer;color:#64748b">✕</button></span>'
     + '</div>'
     + '<div style="padding:16px 20px;max-height:calc(100vh - 210px);overflow-y:auto">'
+    + '<div id="ig-review-box">' + _igReviewHtml(d) + '</div>'
+    /* ① 기획 요청 — **사람이 적는 칸**. 저장하면 AI 기획이 바로 시작된다. */
+    + '<div style="border:1px solid #fed7aa;background:#fffbf5;border-radius:11px;padding:12px 13px 2px">'
+    + '<div style="font-size:11.5px;font-weight:800;color:#9a3412;margin-bottom:9px">📝 기획 요청'
+    + ' <span style="color:#c2410c;font-weight:600">· 사람이 적습니다</span></div>'
     + '<div style="display:grid;grid-template-columns:1fr 150px 130px;gap:10px">'
     + '<div>' + fld('기획 제목<span style="color:#dc2626">*</span>', '<input id="ig-p-title" style="' + inp + '" value="' + _igEsc(d.title || '') + '" placeholder="예: 글로우샷 속건조 루틴 릴스">') + '</div>'
     + '<div>' + fld('게시 예정일', '<input id="ig-p-date" type="date" style="' + inp + '" value="' + _igEsc(d.targetDate || '') + '">') + '</div>'
     + '<div>' + fld('형식', '<select id="ig-p-media" style="' + inp + ';cursor:pointer;background:#fff">' + medOpts + '</select>') + '</div>'
     + '</div>'
-    + '<div id="ig-review-box">' + _igReviewHtml(d) + '</div>'
     + fld('대상 제품', _igProductFieldHtml(d.product, inp))
     + fld('핵심 기획 방향', '<textarea id="ig-p-brief" style="' + inp + ';min-height:72px;resize:vertical" placeholder="타겟 피부 고민, 시즌, 강조할 소구점(성분/효능), 레퍼런스 등">' + _igEsc(d.brief || '') + '</textarea>')
-    + '<div style="border-top:1px solid #f1f5f9;margin:14px 0 12px;padding-top:12px">'
-    + '<div style="display:flex;align-items:center;gap:9px;margin-bottom:9px">'
-    + '<span style="font-size:12px;font-weight:800;color:#be185d">✍️ 카피 · 비주얼</span>'
-    + '<button type="button" id="ig-ai-btn" onclick="_igAiRequest()" style="margin-left:auto;background:linear-gradient(135deg,#be185d,#7c3aed);color:#fff;border:none;padding:7px 14px;border-radius:8px;font-size:12px;font-weight:800;cursor:pointer">✨ AI 초안 생성</button>'
     + '</div>'
-    + '<div id="ig-ai-panel"></div>'
-    + fld('후킹 문구', '<input id="ig-p-hook" style="' + inp + '" value="' + _igEsc(d.hook || '') + '" placeholder="첫 줄에서 멈추게 하는 한 문장">')
-    + fld('본문 캡션', '<textarea id="ig-p-caption" style="' + inp + ';min-height:100px;resize:vertical">' + _igEsc(d.caption || '') + '</textarea>')
-    + fld('해시태그', '<textarea id="ig-p-tags" style="' + inp + ';min-height:48px;resize:vertical" placeholder="#스킨케어 #속건조">' + _igEsc(d.hashtags || '') + '</textarea>')
-    + fld('비주얼 디렉팅 / 릴스 콘티', '<textarea id="ig-p-visual" style="' + inp + ';min-height:84px;resize:vertical" placeholder="구도·색감·소품, 또는 장면별 구성">' + _igEsc(d.visual || '') + '</textarea>')
-    + '</div>'
-    + _igMediaSectionHtml(d)
+    /* ② AI 기획안 — 새 요청에는 아직 없다. 칸을 안 그려야 '뭘 더 적어야 하나' 로 헷갈리지 않는다. */
+    + (isNew ? _igPlanNewHintHtml() : (
+        '<div style="border-top:1px solid #f1f5f9;margin:14px 0 12px;padding-top:12px">'
+      + '<div style="display:flex;align-items:center;gap:9px;margin-bottom:9px">'
+      + '<span style="font-size:12px;font-weight:800;color:#7c3aed">🤖 AI 기획안</span>'
+      + '<button type="button" id="ig-ai-btn" onclick="_igAiRequest()" style="margin-left:auto;background:linear-gradient(135deg,#be185d,#7c3aed);color:#fff;border:none;padding:7px 14px;border-radius:8px;font-size:12px;font-weight:800;cursor:pointer">✨ AI 로 다시 기획</button>'
+      + '</div>'
+      + '<div id="ig-ai-panel"></div>'
+      + fld('후킹 문구', '<input id="ig-p-hook" style="' + inp + '" value="' + _igEsc(d.hook || '') + '" placeholder="첫 줄에서 멈추게 하는 한 문장">')
+      + fld('본문 캡션', '<textarea id="ig-p-caption" style="' + inp + ';min-height:100px;resize:vertical">' + _igEsc(d.caption || '') + '</textarea>')
+      + fld('해시태그', '<textarea id="ig-p-tags" style="' + inp + ';min-height:48px;resize:vertical" placeholder="#스킨케어 #속건조">' + _igEsc(d.hashtags || '') + '</textarea>')
+      + fld('비주얼 디렉팅 / 릴스 콘티', '<textarea id="ig-p-visual" style="' + inp + ';min-height:84px;resize:vertical" placeholder="구도·색감·소품, 또는 장면별 구성">' + _igEsc(d.visual || '') + '</textarea>')
+      + '</div>'
+      + _igMediaSectionHtml(d)))
     + (Array.isArray(d.log) && d.log.length ? ('<div style="border-top:1px solid #f1f5f9;padding-top:11px">'
       + '<div style="font-size:11.5px;font-weight:800;color:#475569;margin-bottom:6px">🕘 진행 기록</div>'
       + d.log.slice().reverse().map(l => '<div style="font-size:11.5px;color:#64748b;padding:4px 0;border-bottom:1px solid #f8fafc">'
@@ -393,11 +418,19 @@ function _igPlanActionsHtml(isNew, d) {
   const dark = 'background:#0f172a;color:#fff;border:none';
   const pink = 'background:#be185d;color:#fff;border:none';
   const red  = 'background:#fff;color:#b91c1c;border:1px solid #fecaca';
+  const vio  = 'background:#7c3aed;color:#fff;border:none';
   let out = btn('닫기', 'closeIgPlan()', grey);
-  if (isNew) return out + btn('💾 저장', '_igPlanSave()', dark);
+  /* 새 요청에는 [저장] 이 따로 없다 — 저장 = AI 기획 시작. 버튼이 둘이면 어느 걸 눌러야
+     하는지 또 헷갈린다(사용자 신고: "어떤 스타팅 하는 버튼이 없어"). */
+  if (isNew) return out + btn('📝 요청 저장 → AI 기획 시작', '_igRequestSave()', pink);
   out += btn('💾 저장', '_igPlanSave()', dark);
-  const st = d.status || 'draft';
-  if (st === 'draft' || st === 'rejected') out += btn('📨 기획 승인 요청', '_igPlanSave(\'review\')', pink);
+  const st = _igStatusKey(d);
+  const aiBusy = d.ai && (d.ai.status === 'queued' || d.ai.status === 'running');
+  if (st === 'requested') { if (!aiBusy) out += btn('✨ AI 기획 시작', '_igAiRequest()', pink); }
+  else if (st === 'rejected') {
+    if (!aiBusy) out += btn('🔄 AI 로 다시 기획', '_igAiRequest()', vio);
+    out += btn('📨 기획 승인 요청', '_igPlanSave(\'review\')', pink);
+  }
   else if (st === 'review') { out += btn('반려', '_igPlanReject()', red); out += btn('✅ 기획 승인 (1차)', '_igPlanSave(\'approved\')', pink); }
   else if (st === 'approved') out += btn('🎨 시안 검수 요청', '_igAskVisual()', pink);
   else if (st === 'visual') { out += btn('반려', '_igPlanReject()', red); out += btn('✅ 시안 승인 (2차)', '_igPlanSave(\'ready\')', pink); }
@@ -415,12 +448,16 @@ function _igPlanCollect() {
   };
 }
 
-async function _igPlanSave(nextStatus, note) {
-  if (typeof requireWrite === 'function' && !requireWrite()) return;
+/* opts.keepOpen — 저장 뒤 창을 닫지 않고 **새로 생긴 id 를 창에 심는다**(요청 저장 → AI 기획).
+   opts.quiet   — 알림을 띄우지 않는다(뒤에 다른 알림이 이어질 때).
+   돌려주는 값: 저장된 기획안 id. 실패하면 '' — 부르는 쪽이 이어서 할지 판단한다. */
+async function _igPlanSave(nextStatus, note, opts) {
+  if (typeof requireWrite === 'function' && !requireWrite()) return '';
   const id = _igEditingId();
-  if (id === null) { showNotif('저장할 기획안 창이 열려 있지 않습니다', 'warning'); return; }
+  if (id === null) { showNotif('저장할 기획안 창이 열려 있지 않습니다', 'warning'); return ''; }
   const f = _igPlanCollect();
-  if (!f.title) { alert('기획 제목을 입력하세요'); return; }
+  if (!f.title) { alert('기획 제목을 입력하세요'); return ''; }
+  let newId = '';
   const me = _igMe();
   const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
 
@@ -430,17 +467,18 @@ async function _igPlanSave(nextStatus, note) {
     const next = await _igMutateArr('igPlans', (arr) => {
       if (!id) {
         const nid = 'ig' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+        newId = nid;
         arr.push(Object.assign({
-          id: nid, status: nextStatus || 'draft', owner: me,
+          id: nid, status: nextStatus || 'requested', owner: me,
           createdAt: now, createdBy: me, updatedAt: now,
-          log: [{ to: nextStatus || 'draft', by: me, at: now }]
+          log: [{ to: nextStatus || 'requested', by: me, at: now }]
         }, f));
         return arr;
       }
       const i = arr.findIndex(x => x && String(x.id) === String(id));
       if (i < 0) throw new Error('수정할 기획안이 서버에 없습니다 — 새로고침 후 다시 시도해 주세요');
       const cur = arr[i];
-      const st = nextStatus || cur.status || 'draft';
+      const st = nextStatus || _igStatusKey(cur);
       const log = Array.isArray(cur.log) ? cur.log.slice() : [];
       if (nextStatus && nextStatus !== cur.status) log.push({ to: nextStatus, by: me, at: now, note: note || '' });
       arr[i] = Object.assign({}, cur, f, { status: st, updatedAt: now, updatedBy: me, log: log });
@@ -448,16 +486,64 @@ async function _igPlanSave(nextStatus, note) {
     });
     window._IG.plans = next;
     window._IG.loadedAt = Date.now();
-    closeIgPlan();
+    const savedId = id || newId;
+    if (opts && opts.keepOpen) {
+      const ov = document.getElementById('ig-plan-overlay');
+      if (ov) ov.dataset.planId = String(savedId);
+      window._IG.sel = String(savedId);
+    } else closeIgPlan();
     _igPaintBody();
-    showNotif(nextStatus ? ('✅ ' + ((IG_STATUS[nextStatus] || {}).label || nextStatus) + ' 로 저장했습니다') : '✅ 저장했습니다', 'success');
+    if (!(opts && opts.quiet)) {
+      showNotif(nextStatus ? ('✅ ' + ((IG_STATUS[nextStatus] || {}).label || nextStatus) + ' 로 저장했습니다') : '✅ 저장했습니다', 'success');
+    }
+    return savedId;
   } catch (e) {
     console.error('[IG] 기획안 저장 실패', e);
     alert('저장하지 못했습니다:\n' + ((e && e.message) || e) + '\n\n창을 닫지 마세요 — 내용이 그대로 있습니다.');
+    return '';
   } finally {
     window._criticalSaving = false;
     try { _hideSavingOverlay(); } catch (_) {}
   }
+}
+
+/* 새 요청 창 아래에 뜨는 안내 — '다음은 AI 가 한다' 를 글로 못박는다. */
+function _igPlanNewHintHtml() {
+  return '<div style="margin-top:13px;background:#faf5ff;border:1px solid #e9d5ff;border-radius:11px;'
+    + 'padding:13px 14px;font-size:12px;color:#6b21a8;line-height:1.75">'
+    + '<b>🤖 여기부터는 AI 가 씁니다.</b><br>'
+    + '아래 <b>[📝 요청 저장 → AI 기획 시작]</b> 을 누르면 후킹 문구 · 본문 캡션 · 해시태그 · '
+    + '비주얼 디렉팅을 ' + IG_AI_VARIANTS + '안 써서, 1안을 올린 채 <b>기획 승인 대기</b> 로 넘깁니다.<br>'
+    + '<span style="color:#9333ea">보통 1분 이내입니다. 창을 닫아도 작업은 계속됩니다.</span>'
+    + '</div>';
+}
+
+/* 아래 버튼 줄만 다시 그린다 — AI 를 걸고 나면 [AI 기획 시작] 이 사라져야 한다. */
+function _igActionsPaint() {
+  const bar = document.getElementById('ig-plan-actions');
+  if (!bar) return;
+  const id = _igEditingId();
+  const p = id ? _igPlanById(id) : null;
+  bar.innerHTML = _igPlanActionsHtml(!p, p || { status: 'requested' });
+}
+
+/* 사람이 적은 '기획 요청' 을 저장하고 **곧바로** AI 기획을 건다.
+   버튼을 두 번 눌러야 하는 구조였더니 시작 버튼을 못 찾는다는 신고가 있었다(2026-12-09). */
+async function _igRequestSave() {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  const f = _igPlanCollect();
+  if (!f.title) { alert('기획 제목을 입력하세요'); return; }
+  if (!f.product && !f.brief) {
+    if (!confirm('대상 제품과 핵심 기획 방향이 둘 다 비어 있습니다.\n이대로면 AI 가 무엇을 쓸지 알 수 없습니다.\n\n요청만 저장할까요?')) return;
+    await _igPlanSave('requested');
+    return;
+  }
+  const id = await _igPlanSave('requested', '', { keepOpen: true, quiet: true });
+  if (!id) return;                                  // 저장 실패 — 창에 내용이 그대로 있다
+  const ok = await _igAiRequest(true);
+  openIgPlan(id);                                   // 저장된 모습으로 다시 그린다
+  if (ok) showNotif('📝 요청을 저장하고 AI 기획을 시작했습니다 — 보통 1분 이내', 'success');
+  else showNotif('📝 요청을 저장했습니다 — AI 기획은 [✨ AI 기획 시작] 으로 걸어 주세요', 'warning');
 }
 
 /* 시안이 하나도 없으면 한 번 묻는다 — 막지는 않는다(밖에서 보고 올 수도 있다). */
@@ -515,15 +601,15 @@ function _igAiPaint(plan) {
     btn.disabled = !!busy;
     btn.style.opacity = busy ? '.55' : '1';
     btn.style.cursor = busy ? 'default' : 'pointer';
-    btn.textContent = busy ? '✨ 생성 중…' : ((ai && ai.result && ai.result.length) ? '✨ 다시 생성' : '✨ AI 초안 생성');
+    btn.textContent = busy ? '✨ AI 가 기획 중…' : ((ai && ai.result && ai.result.length) ? '✨ AI 로 다시 기획' : '✨ AI 기획 시작');
   }
 
   if (!ai || st === 'idle') {
     el.innerHTML = '<div style="background:#fdf4ff;border:1px solid #f5d0fe;border-radius:9px;padding:10px 12px;'
       + 'font-size:11.5px;color:#86198f;line-height:1.65;margin-bottom:11px">'
-      + '위의 <b>대상 제품</b>과 <b>핵심 기획 방향</b>을 적고 <b>✨ AI 초안 생성</b>을 누르면, '
-      + '설정 탭의 톤앤매너·금칙어를 지켜 후킹 문구 · 캡션 · 해시태그 · 비주얼 디렉팅을 '
-      + IG_AI_VARIANTS + '안 만들어 줍니다. 마음에 드는 안을 눌러 채운 뒤 고쳐 쓰세요.</div>';
+      + '위 <b>기획 요청</b>을 적고 <b>✨ AI 기획 시작</b>을 누르면, 설정 탭의 톤앤매너·금칙어를 지켜 '
+      + '후킹 문구 · 캡션 · 해시태그 · 비주얼 디렉팅을 ' + IG_AI_VARIANTS + '안 씁니다. '
+      + '다 쓰면 <b>1안이 자동으로 올라가고 기획 승인 대기</b>로 넘어갑니다.</div>';
     return;
   }
 
@@ -533,7 +619,7 @@ function _igAiPaint(plan) {
     el.innerHTML = '<div style="background:#fdf4ff;border:1px solid #f5d0fe;border-radius:9px;padding:13px 14px;margin-bottom:11px;display:flex;align-items:center;gap:11px">'
       + '<div style="width:22px;height:22px;border:3px solid #f5d0fe;border-top-color:#a21caf;border-radius:50%;animation:_spin .8s linear infinite;flex-shrink:0"></div>'
       + '<div style="flex:1;font-size:12px;color:#86198f;line-height:1.6">'
-      + '<b>AI가 초안을 쓰고 있습니다</b> <span style="color:#c084fc">· ' + waited + '초</span>'
+      + '<b>AI 가 기획을 쓰고 있습니다</b> <span style="color:#c084fc">· ' + waited + '초</span>'
       + '<div style="font-size:11px;color:#a855f7;margin-top:2px">'
       + (late ? '평소보다 오래 걸립니다. <b>창을 닫아도 됩니다</b> — 나중에 다시 열면 결과가 보입니다.'
               : '보통 1분 이내입니다. 창을 닫아도 작업은 계속됩니다.') + '</div></div>'
@@ -544,8 +630,8 @@ function _igAiPaint(plan) {
 
   if (st === 'error') {
     el.innerHTML = '<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:9px;padding:11px 13px;margin-bottom:11px;font-size:11.5px;color:#b91c1c;line-height:1.6">'
-      + '<b>초안을 만들지 못했습니다.</b><div style="margin-top:3px;color:#991b1b">' + _igEsc(ai.error || '원인 미상') + '</div>'
-      + '<div style="margin-top:6px;color:#64748b">직접 쓰셔도 되고, <b>✨ 다시 생성</b>을 눌러도 됩니다.</div></div>';
+      + '<b>기획을 쓰지 못했습니다.</b><div style="margin-top:3px;color:#991b1b">' + _igEsc(ai.error || '원인 미상') + '</div>'
+      + '<div style="margin-top:6px;color:#64748b">직접 쓰셔도 되고, <b>✨ AI 로 다시 기획</b>을 눌러도 됩니다.</div></div>';
     return;
   }
 
@@ -558,8 +644,8 @@ function _igAiPaint(plan) {
   const cut = (v, n) => { const t = String(v == null ? '' : v); return _igEsc(t.slice(0, n)) + (t.length > n ? '…' : ''); };
   el.innerHTML = '<div style="margin-bottom:11px">'
     + '<div style="font-size:11.5px;color:#64748b;margin-bottom:7px">'
-    + 'AI 초안 ' + res.length + '안' + (ai.model ? ' <span style="color:#cbd5e1">· ' + _igEsc(ai.model) + '</span>' : '')
-    + ' — <b>쓸 안을 누르면 아래 칸이 채워집니다.</b> 채운 뒤 고쳐 쓰셔도 됩니다.</div>'
+    + 'AI 기획 ' + res.length + '안' + (ai.model ? ' <span style="color:#cbd5e1">· ' + _igEsc(ai.model) + '</span>' : '')
+    + ' — <b>1안이 아래 칸에 올라가 있습니다.</b> 다른 안으로 바꾸려면 [이 안 쓰기] 를 누르고 [저장] 하세요.</div>'
     + res.map(function (r, i) {
         return '<div style="border:1px solid #e9d5ff;border-radius:9px;padding:10px 12px;margin-bottom:7px;background:#fefcff">'
           + '<div style="display:flex;align-items:flex-start;gap:9px">'
@@ -598,31 +684,46 @@ async function _igAiPollTick() {
     const r = await _igReadDoc('igPlans', []);
     const arr = Array.isArray(r.val) ? r.val : [];
     window._IG.plans = arr;
-    const p = arr.find(x => x && String(x.id) === String(id));
+    let p = arr.find(x => x && String(x.id) === String(id));
     const st = p && p.ai && p.ai.status;
     _igAiPaint(p);
     if (st !== 'queued' && st !== 'running') {
       _igAiPollStop();
+      if (st === 'done') {
+        let moved = false;
+        try { moved = await _igAiAutoAdopt(id); } catch (e) { console.warn('[IG] autoAdopt', e); }
+        p = _igPlanById(id);
+        /* 화면의 카피 칸이 비어 있을 때만 다시 그린다 — 사람이 치던 글을 날리지 않는다. */
+        const typed = ['ig-p-hook', 'ig-p-caption'].some(function (k) {
+          const e = document.getElementById(k); return e && String(e.value || '').trim();
+        });
+        if (!typed && _igEditingId() === String(id)) openIgPlan(id);
+        else { _igAiPaint(p); _igActionsPaint(); }
+        showNotif(moved ? '🤖 AI 기획이 끝나 기획 승인 대기로 넘어갔습니다' : '✨ AI 기획안이 도착했습니다', 'success');
+      } else if (st === 'error') {
+        _igActionsPaint();
+        showNotif('⚠️ AI 기획 실패 — 창에서 사유를 확인하세요', 'warning');
+      }
       _igPaintBody();
-      if (st === 'done') showNotif('✨ AI 초안이 도착했습니다', 'success');
-      else if (st === 'error') showNotif('⚠️ AI 초안 생성 실패 — 창에서 사유를 확인하세요', 'warning');
     }
   } catch (e) { /* 일시적 네트워크 오류는 다음 주기에 다시 본다 */ }
 }
 
-async function _igAiRequest() {
-  if (typeof requireWrite === 'function' && !requireWrite()) return;
+/* quiet=true 면 '요청했습니다' 알림을 띄우지 않는다(_igRequestSave 가 이어서 띄운다).
+   돌려주는 값: 실제로 AI 에 걸렸으면 true. */
+async function _igAiRequest(quiet) {
+  if (typeof requireWrite === 'function' && !requireWrite()) return false;
   const f = _igPlanCollect();
-  if (!f.title) { alert('기획 제목을 먼저 입력하세요'); return; }
-  if (!f.product && !f.brief) { alert('대상 제품이나 핵심 기획 방향 중 하나는 적어야 합니다.\n무엇을 쓸지 알려 주셔야 초안을 만들 수 있습니다.'); return; }
+  if (!f.title) { alert('기획 제목을 먼저 입력하세요'); return false; }
+  if (!f.product && !f.brief) { alert('대상 제품이나 핵심 기획 방향 중 하나는 적어야 합니다.\n무엇을 쓸지 알려 주셔야 기획을 할 수 있습니다.'); return false; }
 
-  const id = _igEditingId();
-  if (id === null) { showNotif('기획안 창이 열려 있지 않습니다', 'warning'); return; }
-  // 새 기획안이면 먼저 저장해 id 를 만든다 (서버가 읽을 수 있어야 하므로)
+  let id = _igEditingId();
+  if (id === null) { showNotif('기획안 창이 열려 있지 않습니다', 'warning'); return false; }
+  // 새 기획안이면 먼저 저장해 id 를 만든다 (서버가 읽을 수 있어야 하므로).
+  // ⚠ 예전엔 여기서 '다시 열고 눌러 주세요' 로 끊었다 — 그래서 시작 버튼이 없어 보였다.
   if (!id) {
-    await _igPlanSave();
-    showNotif('기획안을 먼저 저장했습니다 — 다시 열고 ✨ AI 초안 생성을 눌러 주세요', 'info');
-    return;
+    id = await _igPlanSave('requested', '', { keepOpen: true, quiet: true });
+    if (!id) return false;
   }
 
   const me = _igMe();
@@ -650,11 +751,63 @@ async function _igAiRequest() {
     });
     window._IG.plans = next;
     _igAiPaint(_igPlanById(id));
+    _igActionsPaint();
     _igAiPollStart();
-    showNotif('✨ AI에 초안을 요청했습니다 — 보통 1분 이내', 'info');
+    if (!quiet) showNotif('✨ AI 에 기획을 요청했습니다 — 보통 1분 이내', 'info');
+    return true;
   } catch (e) {
     alert('요청하지 못했습니다:\n' + ((e && e.message) || e));
+    return false;
   }
+}
+
+/* ── AI 가 다 쓰면 **1안을 올리고 '기획 승인 대기' 로 넘긴다** ──────────────
+   사람 손이 중간에 한 번 더 들어가지 않게 한 것이다(2026-12-09 결정).
+   2·3안은 ai.result 에 그대로 남아, 승인하는 분이 [이 안 쓰기] 로 바꿀 수 있다.
+   ⚠ **이미 적혀 있는 카피는 절대 덮지 않는다.** 사람이 먼저 써 둔 글이 있으면
+     상태만 넘기고 글은 그대로 둔다 — 사람이 쓴 것을 말없이 지우지 않는다.
+   ⚠ 'requested' 가 아니면 아무것도 하지 않는다 → **멱등**. 목록 로드와 폴링이
+     동시에 불러도, 나중에 서버 워커가 같은 일을 하게 되어도 한 번만 넘어간다.      */
+async function _igAiAutoAdopt(id) {
+  let moved = false;
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const next = await _igMutateArr('igPlans', (arr) => {
+    const i = arr.findIndex(x => x && String(x.id) === String(id));
+    if (i < 0) return arr;
+    const cur = arr[i];
+    if (_igStatusKey(cur) !== 'requested') return arr;       // 이미 넘어갔다
+    const ai = cur.ai || {};
+    if (ai.status !== 'done') return arr;
+    const r = (Array.isArray(ai.result) ? ai.result : [])[0];
+    if (!r) return arr;
+    const written = String(cur.hook || '').trim() || String(cur.caption || '').trim();
+    const log = Array.isArray(cur.log) ? cur.log.slice() : [];
+    log.push({ to: 'review', by: 'AI', at: now, note: written ? '' : 'AI 기획 1안' });
+    const patch = { status: 'review', updatedAt: now, updatedBy: 'AI', log: log };
+    if (!written) {
+      patch.hook = String(r.hook || ''); patch.caption = String(r.caption || '');
+      patch.hashtags = String(r.hashtags || ''); patch.visual = String(r.visual || '');
+    }
+    arr[i] = Object.assign({}, cur, patch);
+    moved = true;
+    return arr;
+  });
+  window._IG.plans = next;
+  return moved;
+}
+
+/* 창을 닫아 둔 사이 AI 가 끝난 기획안을 목록을 열 때 따라잡는다.
+   서버 워커는 ai 필드만 쓰므로, 상태를 넘기는 일은 지금 브라우저가 한다. */
+async function _igAutoAdoptScan() {
+  if (typeof canWrite === 'function' && !canWrite()) return;   // 보기 전용 계정은 쓰지 않는다
+  const todo = (window._IG.plans || []).filter(function (p) {
+    return p && _igStatusKey(p) === 'requested' && p.ai && p.ai.status === 'done'
+      && Array.isArray(p.ai.result) && p.ai.result.length;
+  }).slice(0, 5);
+  for (let i = 0; i < todo.length; i++) {
+    try { await _igAiAutoAdopt(todo[i].id); } catch (e) { console.warn('[IG] autoAdopt', e); }
+  }
+  return todo.length;
 }
 
 async function _igAiCancel() {
