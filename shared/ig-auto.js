@@ -395,6 +395,7 @@ function openIgPlan(id) {
      전역은 화면 표시용으로만 남긴다. */
   ov.dataset.planId = isNew ? '' : String(d.id);
   window._IG.sel = isNew ? null : String(d.id);
+  window._IG._aiOpen = false;          // 창을 열 때는 늘 접힌 상태 (승인 화면을 깨끗하게)
   _igAiPaint(d);
   _igAiPollStart();
   setTimeout(() => { const t = document.getElementById('ig-p-title'); if (t) t.focus(); }, 60);
@@ -641,8 +642,26 @@ function _igAiPaint(plan) {
       + '결과가 비어 있습니다. 다시 생성해 보세요.</div>';
     return;
   }
+  /* ⚠ **기획 요청 단계를 지나면 3안 목록을 접는다.** 승인하는 사람은 아래 칸에 올라간
+     기획안 하나만 보면 된다 — 긴 카드 셋이 깔려 있으면 정작 볼 것을 못 본다(2026-12-09 지시).
+     ⚠ 지우지는 않는다. 2·3안으로 바꾸는 길이 여기뿐이라, 한 줄 버튼으로 펴진다. */
+  if (_igStatusKey(plan) !== 'requested' && !window._IG._aiOpen) {
+    const other = Math.max(0, res.length - 1);
+    el.innerHTML = '<div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:11px">'
+      + '<button type="button" onclick="_igAiToggle()" style="background:#faf5ff;border:1px solid #e9d5ff;'
+      + 'color:#7c3aed;padding:6px 12px;border-radius:8px;font-size:11.5px;font-weight:700;cursor:pointer">'
+      + '▸ AI 가 쓴 다른 안 보기 (' + other + ')</button>'
+      + '<span style="font-size:11px;color:#94a3b8">아래 칸이 지금 올라가 있는 기획안입니다</span>'
+      + '</div>';
+    return;
+  }
   const cut = (v, n) => { const t = String(v == null ? '' : v); return _igEsc(t.slice(0, n)) + (t.length > n ? '…' : ''); };
   el.innerHTML = '<div style="margin-bottom:11px">'
+    + (_igStatusKey(plan) !== 'requested'
+        ? ('<button type="button" onclick="_igAiToggle()" style="background:#faf5ff;border:1px solid #e9d5ff;'
+           + 'color:#7c3aed;padding:6px 12px;border-radius:8px;font-size:11.5px;font-weight:700;cursor:pointer;margin-bottom:8px">'
+           + '▾ 다른 안 접기</button>')
+        : '')
     + '<div style="font-size:11.5px;color:#64748b;margin-bottom:7px">'
     + 'AI 기획 ' + res.length + '안' + (ai.model ? ' <span style="color:#cbd5e1">· ' + _igEsc(ai.model) + '</span>' : '')
     + ' — <b>1안이 아래 칸에 올라가 있습니다.</b> 다른 안으로 바꾸려면 [이 안 쓰기] 를 누르고 [저장] 하세요.</div>'
@@ -659,6 +678,12 @@ function _igAiPaint(plan) {
           + '</div></div>';
       }).join('')
     + '</div>';
+}
+
+/* 접힌 3안을 폈다 접었다 한다. 창을 닫으면 다시 접힌 상태로 돌아간다. */
+function _igAiToggle() {
+  window._IG._aiOpen = !window._IG._aiOpen;
+  _igAiPaint(_igPlanById(_igEditingId()));
 }
 
 /* 폴링 — 창이 열려 있고 대기 중일 때만 돈다. 창을 닫으면 멈춘다. */
