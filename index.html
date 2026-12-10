@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.979';
+const ERP_VERSION = 'v2.3.980';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -25356,6 +25356,20 @@ function deleteItemFromModal() {
   showNotif(isFinished ? '완제품 삭제 및 BOM 재고가 복구되었습니다' : '품목이 삭제되었습니다','success');
 }
 
+/* v2.3.980: 회사 주소는 **설정 > 회사 정보** 한 곳에서 가져온다.
+   메일 서명·발주서에 주소를 박아 두면 이사할 때마다 어긋난다 — 실제로 옛 사무실 주소가
+   메일 서명 두 곳과 발주서 표에 그대로 남아 있었다(2026-12-10). 새 서식에도 _coAddrLine() 을 쓸 것.
+   끝의 우편번호는 떼고 돌려준다 — 거래명세서 서명이 원래 그렇게 하고 있었다. */
+function _coAddrLine() {
+  try {
+    var a = (typeof DB !== 'undefined' && DB && DB._companyInfo) ? DB._companyInfo.addr : '';
+    a = String(a == null ? '' : a).replace(/\s*\(\d{5}\)\s*$/, '').trim();
+    if (a) return a;
+  } catch (_) {}
+  return '서울 성동구 성수이로7길 7, 서울숲한라시그마밸리 2차 409호';
+}
+try { window._coAddrLine = _coAddrLine; } catch (_) {}
+
 // v1.9.888: 우리 회사 정보 — DB.companyInfo 기본값
 function _ensureCompanyInfo() {
   // v1.9.891: DB._companyInfo (밑줄 prefix) 사용 — Firestore 저장 스키마와 일치
@@ -25373,8 +25387,8 @@ function _ensureCompanyInfo() {
       { name: '회사전화', role: '', phone: '070-8065-3279' }
     ],
     email: '',
-    addr: '서울특별시 성동구 성수동2가 301-94 8층 (04786)',
-    addrEn: '8F, 301-94, Seongsu-dong 2-ga, Seongdong-gu, Seoul, Republic of Korea',
+    addr: '서울 성동구 성수이로7길 7, 서울숲한라시그마밸리 2차 409호 (04781)',
+    addrEn: '#409, Seoul Forest Halla Sigma Valley II, 7, Seongsui-ro 7-gil, Seongdong-gu, Seoul 04781, Republic of Korea',
     bankName: '',
     bankAccount: '',
     bankHolder: '',
@@ -27989,7 +28003,7 @@ async function emailPartSpec(id){
     '㈜르니브 송 희강 이사\n' +
     'E-mail : cto@reniv.co.kr\n' +
     'Phone : 070-8065-3279     Mobile : 010-3328-3652\n' +
-    '서울특별시 성동구 성수동2가 301-94 8층';
+    _coAddrLine();
   const encSubject = '=?UTF-8?B?' + utf8Base64(subject) + '?=';
   const encPdfName = '=?UTF-8?B?' + utf8Base64(pdfName) + '?=';
   const bodyBase64 = utf8Base64(mailBody);
@@ -31602,7 +31616,7 @@ async function _consignEmail(shId){
   const _supEmail = (_sup && _sup.email) || '';
   const _supMobile = (_sup && _sup.phone) || sh.supplierPhone || '';
   const _coTel = String(_ci.email || '').trim();          // 회사정보의 '회사전화'
-  const _coAddr = String(_ci.addr || '').replace(/\s*\(\d{5}\)\s*$/, '').trim();   // 끝의 우편번호 제거
+  const _coAddr = _coAddrLine();   // v2.3.980: 우편번호 떼기까지 _coAddrLine 한 곳에서
   let _sign = '────────────────────────\n'
     + '㈜르니브' + (_supName ? ('  ' + _supName + (_supRole ? ' ' + _supRole : '')) : ' (RENIV)') + '\n';
   if (_supEmail) _sign += 'E-mail : ' + _supEmail + '\n';
@@ -35547,7 +35561,7 @@ async function sendOrderEmail(orderId) {
     '㈜르니브 송 희강 이사\n' +
     'E-mail : cto@reniv.co.kr\n' +
     'Phone : 070-8065-3279     Mobile : 010-3328-3652\n' +
-    '서울특별시 성동구 성수동2가 301-94 8층';
+    _coAddrLine();
 
   // ── EML (RFC 2822) 빌드 ──
   // UTF-8 한글 처리: 헤더는 =?UTF-8?B?(base64)?= 인코딩, 본문은 base64 인코딩
@@ -49984,7 +49998,7 @@ function showRenivOrderPreview(o) {
           <td style="border:1px solid #333;padding:7px 10px;background:#f5f5f5;font-weight:600;text-align:center">입고처</td>
           <td style="border:1px solid #333;padding:7px 10px">${o.receiver||'-'}</td>
           <td style="border:1px solid #333;padding:7px 10px;background:#f5f5f5;font-weight:600;text-align:center">주 소</td>
-          <td style="border:1px solid #333;padding:7px 10px">서울 성동구 성수동 2가 301-94 8층</td>
+          <td style="border:1px solid #333;padding:7px 10px">${_coAddrLine()}</td>
         </tr>
         <tr>
           <td style="border:1px solid #333;padding:7px 10px;background:#f5f5f5;font-weight:600;text-align:center" rowspan="3">입고처<br>주소</td>
