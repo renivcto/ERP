@@ -1522,8 +1522,17 @@ function _igMediaListHtml(plan) {
   /* v2.3.984: 올라온 시안을 **그 컷만** 집어 AI 에게 고쳐 달라고 거는 버튼.
      승인 전(requested·review)에는 띄우지 않는다 — 기획이 아직 안 굳었다. */
   const canFix = !!(plan && plan.id) && ['visual', 'approved'].indexOf(_igStatusKey(plan)) >= 0;
-  return '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:2px">' + list.map(function (m) {
-    return '<div style="width:92px">'
+  /* v2.3.985: 걸어 둔 수정 지시를 **그 컷 바로 밑에** 보여 준다 — 띠에만 적으면
+     어느 컷 얘기인지 눈으로 잇기 어렵다(사용자 지시 2026-12-10). 지시가 붙은 칸만 넓어진다. */
+  const _vj = _igVisualJobOf(plan);
+  const _revOn = !!(_vj && _vj.mode === 'revise' && (_vj.status === 'queued' || _vj.status === 'running'));
+  const _revOf = function (mid) {
+    if (!_revOn || !Array.isArray(_vj.items)) return null;
+    return _vj.items.filter(function (it) { return String(it.mid) === String(mid); })[0] || null;
+  };
+  return '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:2px;align-items:flex-start">' + list.map(function (m) {
+    const rv = _revOf(m.id);
+    return '<div style="width:' + (rv ? 190 : 92) + 'px">'
       + '<a href="' + _igEsc(m.url) + '" target="_blank" rel="noopener noreferrer">' + _igMediaThumbHtml(m, false) + '</a>'
       + '<div style="font-size:10px;color:#64748b;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + _igEsc(m.name) + '">'
       + (m.kind === 'video' ? '🎬 ' : '') + _igEsc(m.name) + '</div>'
@@ -1534,7 +1543,16 @@ function _igMediaListHtml(plan) {
         + ' style="border:none;background:none;color:#7c3aed;cursor:pointer;font-size:10px;padding:0;font-weight:700">✏️ 수정</button>') : '')
       + '<button type="button" onclick="_igMediaRemove(\'' + _igEsc(m.id) + '\')" style="border:none;background:none;color:#b91c1c;cursor:pointer;font-size:10px;padding:0">빼기</button>'
       + '</span>'
-      + '</div></div>';
+      + '</div>'
+      + (rv ? ('<div style="margin-top:5px;background:#fffbeb;border:1px solid #fde68a;border-radius:7px;'
+        + 'padding:6px 8px;font-size:10.5px;color:#92400e;line-height:1.6;white-space:normal;word-break:break-word">'
+        + (_vj.status === 'running' ? '⏳ <b>고치는 중</b>' : '✏️ <b>수정 요청</b>')
+        + '<div style="color:#b45309;margin-top:2px">' + _igEsc(String(rv.note || '')) + '</div>'
+        + (_vj.status === 'running' ? ''
+          : ('<button type="button" onclick="_igVisualReviseCancel(\'' + _igEsc(m.id) + '\')" style="border:none;background:none;'
+            + 'color:#92400e;cursor:pointer;font-size:10px;padding:3px 0 0;text-decoration:underline">요청 취소</button>'))
+        + '</div>') : '')
+      + '</div>';
   }).join('') + '</div>';
 }
 
@@ -1584,12 +1602,11 @@ function _igVisualJobHtml(d) {
   const box = (bg, bd, fg, html) => '<div style="margin-top:9px;background:' + bg + ';border:1px solid ' + bd
     + ';border-radius:9px;padding:9px 12px;font-size:11.5px;color:' + fg + ';line-height:1.7">' + html + '</div>';
   if (vj.status === 'queued' && isRev) {
-    const its = Array.isArray(vj.items) ? vj.items : [];
+    /* v2.3.985: 지시 내용은 **칸마다** 붙으니 여기서 또 적지 않는다(두 번 읽게 된다). */
+    const n = (Array.isArray(vj.items) ? vj.items : []).length;
     return box('#fffbeb', '#fde68a', '#92400e',
-      '✏️ <b>AI 시안 수정 대기</b> — 적어 주신 컷만 고쳐 새 버전으로 올립니다 (기존 시안은 그대로 둡니다).<br>'
-      + its.map(function (it) {
-        return '<span style="color:#b45309">· ' + _igEsc(it.name || '') + ' — ' + _igEsc(String(it.note || '').slice(0, 160)) + '</span>';
-      }).join('<br>'));
+      '✏️ <b>AI 시안 수정 대기</b> · ' + n + '컷 — 위에 적어 주신 컷만 고쳐 <b>새 버전으로 덧붙입니다</b>.<br>'
+      + '<span style="color:#b45309">기존 시안은 지우지 않습니다. 보통 15분 이내.</span>');
   }
   if (vj.status === 'queued') {
     return box('#faf5ff', '#e9d5ff', '#6b21a8',
@@ -1671,6 +1688,41 @@ async function _igVisualReviseAsk(mid) {
   window._IG.plans = next;
   openIgPlan(id);
   showNotif('✏️ 이 컷의 수정을 AI 에게 요청했습니다 — 보통 15분 이내', 'success');
+}
+
+/* v2.3.985: 걸어 둔 수정 요청을 무른다. 이미 돌고 있으면(running) 무르지 않는다 —
+   올라오는 중인 파일과 엉키고, 에이전트가 끝에 [시안 검수 요청] 으로 스스로 닫는다. */
+async function _igVisualReviseCancel(mid) {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  const id = _igEditingId();
+  if (!id) return;
+  const vj = _igVisualJobOf(_igPlanById(id));
+  if (vj && vj.status === 'running') { alert('이미 AI 가 고치고 있습니다 — 끝날 때까지 기다려 주세요.'); return; }
+  if (!confirm('이 컷의 수정 요청을 취소할까요?')) return;
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const me = _igMe();
+  const next = await _igMutateArr('igPlans', (arr) => {
+    const i = arr.findIndex(x => x && String(x.id) === String(id));
+    if (i < 0) return arr;
+    const cur = arr[i];
+    const old = _igVisualJobOf(cur);
+    if (!old || old.mode !== 'revise' || old.status === 'running') return arr;
+    const items = (Array.isArray(old.items) ? old.items : [])
+      .filter(function (it) { return String(it.mid) !== String(mid); });
+    const log = Array.isArray(cur.log) ? cur.log.slice() : [];
+    log.push({ to: '✏️ 시안 수정 요청 취소', by: me, at: now, note: '' });
+    /* 남은 지시가 없으면 작업표를 닫는다 — queued 인 채 두면 빈 일감을 집으려 든다. */
+    arr[i] = Object.assign({}, cur, {
+      visualJob: items.length
+        ? Object.assign({}, old, { items: items, at: now, by: me })
+        : { status: 'done', mode: 'revise', at: old.at || now, by: me, items: [], doneAt: now },
+      log: log, updatedAt: now, updatedBy: me
+    });
+    return arr;
+  });
+  window._IG.plans = next;
+  openIgPlan(id);
+  showNotif('수정 요청을 취소했습니다', 'success');
 }
 
 /* 집어 갈 수 있는가 — 두 가지다. 목록과 잠금이 **같은 조건**을 봐야 한다.
@@ -1762,6 +1814,7 @@ try {
   window.igVisualClaim = igVisualClaim;
   window.igVisualRelease = igVisualRelease;
   window._igVisualReviseAsk = _igVisualReviseAsk;
+  window._igVisualReviseCancel = _igVisualReviseCancel;
 } catch (_) {}
 
 /* 2차 검수 화면 — 상태가 '시안 검수 대기' 일 때만 크게 보여 준다. */
