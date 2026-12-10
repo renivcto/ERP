@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.981';
+const ERP_VERSION = 'v2.3.982';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -25370,6 +25370,27 @@ function _coAddrLine() {
 }
 try { window._coAddrLine = _coAddrLine; } catch (_) {}
 
+/* v2.3.982: 회사 메일 주소도 한 곳에서 가져온다 — 서명에 박아 두면 담당이 바뀔 때 어긋난다.
+   ⚠ 회사 정보의 `email` 칸은 실제로는 '회사전화'로 쓰이고 있다(거래명세서 서명이 그렇게 읽는다).
+   주소는 거기가 아니라 **담당자 목록의 email** 에 있다. `email` 칸을 메일 주소로 쓰지 말 것.
+   ⚠ 이 값은 메일의 Reply-To(회신 주소)와 서명에만 쓴다. **From 헤더로 쓰지 말 것** —
+   v2.3.400 에서 명시적 From 이 아웃룩의 '다른 사용자를 대신하여 보내기' 권한 검사를 걸어
+   발송이 막혔다. 보낸 사람 계정은 아웃룩 기본 계정이 정한다. */
+function _coMail() {
+  try {
+    var cs = (typeof DB !== 'undefined' && DB && DB._companyInfo && Array.isArray(DB._companyInfo.contacts))
+      ? DB._companyInfo.contacts : [];
+    var at = function (c) { return String((c && c.email) || '').trim(); };
+    var biz = /@reniv[.]co[.]kr$/i;
+    var cto = cs.filter(function (c) { return biz.test(at(c)) && /^cto@/i.test(at(c)); })[0];
+    if (cto) return at(cto);
+    var any = cs.filter(function (c) { return biz.test(at(c)); })[0];
+    if (any) return at(any);
+  } catch (_) {}
+  return 'cto@reniv.co.kr';
+}
+try { window._coMail = _coMail; } catch (_) {}
+
 // v1.9.888: 우리 회사 정보 — DB.companyInfo 기본값
 function _ensureCompanyInfo() {
   // v1.9.891: DB._companyInfo (밑줄 prefix) 사용 — Firestore 저장 스키마와 일치
@@ -28001,7 +28022,7 @@ async function emailPartSpec(id){
     '르니브 송 희강 드림\n\n' +
     '────────────────────────\n' +
     '㈜르니브 송 희강 이사\n' +
-    'E-mail : cto@reniv.co.kr\n' +
+    'E-mail : ' + _coMail() + '\n' +
     'Phone : 070-8065-3279     Mobile : 010-3328-3652\n' +
     _coAddrLine();
   const encSubject = '=?UTF-8?B?' + utf8Base64(subject) + '?=';
@@ -28011,6 +28032,9 @@ async function emailPartSpec(id){
   const eml =
     (to ? ('To: ' + to + '\r\n') : '') +
     'X-Unsent: 1\r\n' +
+    /* v2.3.982: 회신은 회사 메일로 받는다. From 은 넣지 않는다(위 _coMail 주석 참고) —
+       보낸 사람 계정은 아웃룩 기본 계정이 정하고, Reply-To 는 권한 검사를 타지 않는다. */
+    'Reply-To: ' + _coMail() + '\r\n' +
     'Subject: ' + encSubject + '\r\n' +
     'MIME-Version: 1.0\r\n' +
     'Content-Type: multipart/mixed; boundary="' + boundary + '"\r\n' +
@@ -35569,7 +35593,7 @@ async function sendOrderEmail(orderId) {
     '르니브 송 희강 드림\n\n' +
     '────────────────────────\n' +
     '㈜르니브 송 희강 이사\n' +
-    'E-mail : cto@reniv.co.kr\n' +
+    'E-mail : ' + _coMail() + '\n' +
     'Phone : 070-8065-3279     Mobile : 010-3328-3652\n' +
     _coAddrLine();
 
@@ -35589,6 +35613,9 @@ async function sendOrderEmail(orderId) {
   const eml =
     'To: ' + vendorEmail + '\r\n' +
     'X-Unsent: 1\r\n' +
+    /* v2.3.982: 회신은 회사 메일로 받는다. From 은 넣지 않는다(위 _coMail 주석 참고) —
+       보낸 사람 계정은 아웃룩 기본 계정이 정하고, Reply-To 는 권한 검사를 타지 않는다. */
+    'Reply-To: ' + _coMail() + '\r\n' +
     'Subject: ' + encSubject + '\r\n' +
     'MIME-Version: 1.0\r\n' +
     'Content-Type: multipart/mixed; boundary="' + boundary + '"\r\n' +
