@@ -459,7 +459,10 @@ function _igPlanActionsHtml(isNew, d) {
     out += btn('📨 기획 승인 요청', '_igPlanSave(\'review\')', pink);
   }
   else if (st === 'review') { out += btn('반려', '_igPlanReject()', red); out += btn('✅ 기획 승인 (1차)', '_igPlanSave(\'approved\')', pink); }
-  else if (st === 'approved') out += btn('🎨 시안 검수 요청', '_igAskVisual()', pink);
+  else if (st === 'approved') {
+    out += btn('🎨 AI 시안 다시 요청', '_igVisualRequeue()', vio);
+    out += btn('🎨 시안 검수 요청', '_igAskVisual()', pink);
+  }
   else if (st === 'visual') { out += btn('반려', '_igPlanReject()', red); out += btn('✅ 시안 승인 (2차)', '_igPlanSave(\'ready\')', pink); }
   else if (st === 'ready') out += btn('📤 발행 완료로 표시', '_igPlanSave(\'published\')', pink);
   out += btn('🗑 삭제', '_igPlanDelete()', red);
@@ -520,7 +523,21 @@ async function _igPlanSave(nextStatus, note, opts) {
       const st = nextStatus || _igStatusKey(cur);
       const log = Array.isArray(cur.log) ? cur.log.slice() : [];
       if (nextStatus && nextStatus !== cur.status) log.push({ to: nextStatus, by: me, at: now, note: note || '' });
-      arr[i] = Object.assign({}, cur, f, { status: st, updatedAt: now, updatedBy: me, log: log });
+      const patch = { status: st, updatedAt: now, updatedBy: me, log: log };
+      /* v2.3.983: 사람이 1차 승인하면 **시안 작업표**를 건다. 시안 에이전트(별도 세션)가
+         igVisualQueue() 로 집어 가 힉스필드/볼트 실사로 시안을 만들어 올린다.
+         ⚠ 이미 올라온 시안이 있으면 걸지 않는다 — 사람이 올린 것을 밀어내지 않는다.
+         ⚠ 시안 검수(visual)로 넘어가면 작업표를 done 으로 닫는다. 멱등이어야 한다. */
+      if (nextStatus === 'approved' && !_igMediaOf(cur).length) {
+        const vj = cur.visualJob || {};
+        if (vj.status !== 'running') patch.visualJob = { status: 'queued', at: now, by: me };
+      }
+      if (nextStatus === 'visual' || nextStatus === 'published') {
+        if (cur.visualJob && cur.visualJob.status !== 'done') {
+          patch.visualJob = Object.assign({}, cur.visualJob, { status: 'done', doneAt: now });
+        }
+      }
+      arr[i] = Object.assign({}, cur, f, patch);
       return arr;
     });
     window._IG.plans = next;
@@ -1525,8 +1542,139 @@ function _igMediaSectionHtml(d) {
         + '<div style="font-size:11px;color:#94a3b8;margin-top:6px;text-align:center;pointer-events:none">여기로 끌어다 놓아도 됩니다 · 한 파일 20MB · 최대 ' + IG_MEDIA_MAX_N + '장</div>'
         + '</div>'
         + '<div id="ig-media-box" style="margin-top:9px">' + _igMediaListHtml(d) + '</div>'))
+    + _igVisualJobHtml(d)
     + '</div>';
 }
+
+/* ─────────────────────────────────────────────────────────────
+   🎨 AI 시안 자동 제작 (v2.3.983)
+
+   사람이 1차 승인(approved)하면 `plan.visualJob = {status:'queued'}` 가 붙는다.
+   실제 제작은 **별도 Claude 세션**(스케줄 작업 `ig-visual-auto`)이 한다 —
+   힉스필드·탑뷰는 MCP 커넥터라 서버 cron 이 부를 수 없고, 광고 이미지도
+   `/ad-image` 가 볼트 실사로 만든다. 그래서 '슬랙 광고 이미지 자동 처리' 와 같은 구조다.
+
+   에이전트가 쓰는 창구는 아래 셋뿐이다(전부 트랜잭션·멱등):
+     igVisualQueue()            → 만들 것 목록 (읽기)
+     igVisualClaim(id)          → queued → running, 브리프를 돌려준다 (없으면 null)
+     igVisualRelease(id, err)   → running → queued(또는 error). 실패했을 때 되돌린다
+   올리기는 기존 길 그대로다 — 시안 파일칸(`ig-media-input`)에 파일을 넣으면
+   `_igMediaDrop` 이 Storage 업로드 + 기획안 기록까지 한다. 끝나면 [🎨 시안 검수 요청].
+   ⚠ 에이전트가 기획안을 통째로 덮어쓰지 못하게 **상태 전이는 ERP 함수로만** 한다.
+   ───────────────────────────────────────────────────────────── */
+
+function _igVisualJobOf(p) { return (p && p.visualJob && typeof p.visualJob === 'object') ? p.visualJob : null; }
+
+/* 시안 칸 위에 뜨는 진행 띠 — 사람이 '왜 아직 비어 있나' 를 알 수 있어야 한다. */
+function _igVisualJobHtml(d) {
+  const vj = _igVisualJobOf(d);
+  if (!vj || !d || !d.id) return '';
+  if (_igMediaOf(d).length && vj.status !== 'running') return '';
+  const box = (bg, bd, fg, html) => '<div style="margin-top:9px;background:' + bg + ';border:1px solid ' + bd
+    + ';border-radius:9px;padding:9px 12px;font-size:11.5px;color:' + fg + ';line-height:1.7">' + html + '</div>';
+  if (vj.status === 'queued') {
+    return box('#faf5ff', '#e9d5ff', '#6b21a8',
+      '🎨 <b>AI 시안 제작 대기</b> — 시안 작업이 이 기획안을 곧 집어 갑니다.<br>'
+      + '<span style="color:#9333ea">직접 올리셔도 됩니다. 올리면 자동 제작은 건너뜁니다.</span>');
+  }
+  if (vj.status === 'running') {
+    return box('#eff6ff', '#bfdbfe', '#1e40af',
+      '⏳ <b>AI 가 시안을 만들고 있습니다</b>' + (vj.by ? (' · ' + _igEsc(vj.by)) : '')
+      + (vj.at ? ('<span style="color:#94a3b8"> · ' + _igEsc(vj.at) + '</span>') : ''));
+  }
+  if (vj.status === 'error') {
+    return box('#fef2f2', '#fecaca', '#b91c1c',
+      '⚠️ <b>AI 시안 제작 실패</b>' + (vj.error ? (' — ' + _igEsc(String(vj.error).slice(0, 160))) : '')
+      + '<br>아래에서 직접 올리시거나 <b>[🎨 AI 시안 다시 요청]</b> 을 눌러 주세요.');
+  }
+  return '';
+}
+
+/* 사람이 다시 걸고 싶을 때 (실패했거나, 올린 시안이 마음에 안 들 때) */
+async function _igVisualRequeue() {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  const id = _igEditingId();
+  if (!id) { alert('기획안을 먼저 저장해 주세요'); return; }
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const next = await _igMutateArr('igPlans', (arr) => {
+    const i = arr.findIndex(x => x && String(x.id) === String(id));
+    if (i < 0) return arr;
+    arr[i] = Object.assign({}, arr[i], { visualJob: { status: 'queued', at: now, by: _igMe() } });
+    return arr;
+  });
+  window._IG.plans = next;
+  openIgPlan(id);
+  showNotif('🎨 AI 시안 제작을 다시 걸었습니다', 'success');
+}
+
+/* 만들 것 목록 — 승인됐고, 시안이 없고, 작업표가 queued 인 것. 읽기만 한다. */
+function igVisualQueue() {
+  return (window._IG.plans || []).filter(function (p) {
+    if (!p || _igStatusKey(p) !== 'approved') return false;
+    if (_igMediaOf(p).length) return false;
+    const vj = _igVisualJobOf(p);
+    return !!vj && vj.status === 'queued';
+  }).map(_igVisualBrief);
+}
+
+function _igVisualBrief(p) {
+  const vo = _igVoiceResolve(window._IG.config || IG_CONFIG_DEFAULT, p.product);
+  return {
+    id: p.id, title: p.title || '', product: p.product || '',
+    mediaType: p.mediaType || 'feed', targetDate: p.targetDate || '',
+    hook: p.hook || '', caption: p.caption || '', hashtags: p.hashtags || '',
+    visual: p.visual || '', brief: p.brief || '',
+    voiceScope: vo.scope || '', brandTone: vo.brandTone || '', ngWords: vo.ngWords || ''
+  };
+}
+
+/* queued → running. 이미 running 이거나 시안이 올라왔으면 null (두 세션이 겹쳐 돌아도 한 번만). */
+async function igVisualClaim(id) {
+  let brief = null;
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const next = await _igMutateArr('igPlans', (arr) => {
+    const i = arr.findIndex(x => x && String(x.id) === String(id));
+    if (i < 0) return arr;
+    const cur = arr[i];
+    if (_igStatusKey(cur) !== 'approved') return arr;
+    if (_igMediaOf(cur).length) return arr;
+    const vj = _igVisualJobOf(cur);
+    if (!vj || vj.status !== 'queued') return arr;
+    arr[i] = Object.assign({}, cur, { visualJob: { status: 'running', at: now, by: 'AI 시안' } });
+    brief = _igVisualBrief(arr[i]);
+    return arr;
+  });
+  window._IG.plans = next;
+  _igPaintBody();
+  return brief;
+}
+
+/* running → queued(다시 시도) 또는 error(사람에게 알림). */
+async function igVisualRelease(id, err) {
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const next = await _igMutateArr('igPlans', (arr) => {
+    const i = arr.findIndex(x => x && String(x.id) === String(id));
+    if (i < 0) return arr;
+    const cur = arr[i];
+    const vj = _igVisualJobOf(cur);
+    if (!vj || vj.status !== 'running') return arr;
+    arr[i] = Object.assign({}, cur, {
+      visualJob: err
+        ? { status: 'error', at: vj.at || now, by: vj.by || '', error: String(err).slice(0, 300), doneAt: now }
+        : { status: 'queued', at: now, by: vj.by || '' }
+    });
+    return arr;
+  });
+  window._IG.plans = next;
+  _igPaintBody();
+  return true;
+}
+
+try {
+  window.igVisualQueue = igVisualQueue;
+  window.igVisualClaim = igVisualClaim;
+  window.igVisualRelease = igVisualRelease;
+} catch (_) {}
 
 /* 2차 검수 화면 — 상태가 '시안 검수 대기' 일 때만 크게 보여 준다. */
 function _igReviewHtml(plan) {
