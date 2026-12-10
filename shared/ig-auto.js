@@ -533,9 +533,16 @@ async function _igPlanSave(nextStatus, note, opts) {
         if (vj.status !== 'running') patch.visualJob = { status: 'queued', at: now, by: me };
       }
       /* v2.3.984: 'ready'(2차 승인)·'rejected' 도 닫는다 — 사람이 결론을 낸 뒤에
-         걸려 있던 수정 요청이 뒤늦게 돌아 시안을 덧붙이면 안 된다. */
+         걸려 있던 수정 요청이 뒤늦게 돌아 시안을 덧붙이면 안 된다.
+         🚨 v2.3.986: **'visual' 은 running 이어도 닫는다.** 시안을 다 올린 에이전트가
+         스스로 부르는 마지막 한 걸음이 바로 이것이다. v2.3.985 에서 running 을 통째로
+         빼는 바람에 작업표가 영영 running 으로 남아, 다음 수정 요청까지 막혔다.
+         ready·published·rejected 일 때만 running 을 건드리지 않는다 — 돌고 있는 걸
+         가로채면 올라오는 중인 파일과 엉킨다(끝나면 에이전트가 스스로 닫거나,
+         실패하면 igVisualRelease 가 처리한다). */
       if (['visual', 'ready', 'published', 'rejected'].indexOf(nextStatus) >= 0) {
-        if (cur.visualJob && cur.visualJob.status !== 'done' && cur.visualJob.status !== 'running') {
+        const _vjs = cur.visualJob && cur.visualJob.status;
+        if (_vjs && _vjs !== 'done' && (nextStatus === 'visual' || _vjs !== 'running')) {
           patch.visualJob = Object.assign({}, cur.visualJob, { status: 'done', doneAt: now });
         }
       }
