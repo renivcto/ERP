@@ -1535,7 +1535,10 @@ function _igMediaListHtml(plan) {
   const _revOn = !!(_vj && _vj.mode === 'revise' && (_vj.status === 'queued' || _vj.status === 'running'));
   const _revOf = function (mid) {
     if (!_revOn || !Array.isArray(_vj.items)) return null;
-    return _vj.items.filter(function (it) { return String(it.mid) === String(mid); })[0] || null;
+    /* v2.3.987: kind='add'(새로 하나 더) 는 특정 컷에 매이지 않는다 — 여기 붙이지 않는다. */
+    return _vj.items.filter(function (it) {
+      return (it.kind || 'fix') === 'fix' && String(it.mid) === String(mid);
+    })[0] || null;
   };
   return '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:2px;align-items:flex-start">' + list.map(function (m) {
     const rv = _revOf(m.id);
@@ -1563,6 +1566,36 @@ function _igMediaListHtml(plan) {
   }).join('') + '</div>';
 }
 
+/* v2.3.987: **'이 컷을 고쳐 줘' 와 '새로 하나 더 만들어 줘' 는 다른 일이다.**
+   버튼이 [✏️ 수정] 하나뿐이라, "제형컷을 동영상으로 추가해 줘" 를 받은 에이전트가
+   지목한 컷(얼굴)을 빼고 전혀 다른 걸 만들어 올렸다(2026-12-10 반려). 그래서 길을 갈랐다.
+     kind='fix' → 그 컷을 **이어받아** 고친다. 있던 인물·배경·구도를 빼지 않는다.
+     kind='add' → 기존 컷은 **손대지 않고** 새 시안을 하나 더 만든다. */
+function _igVisualAddHtml(d) {
+  if (!d || !d.id) return '';
+  const st = _igStatusKey(d);
+  if (['visual', 'approved'].indexOf(st) < 0) return '';
+  const vj = _igVisualJobOf(d);
+  const on = !!(vj && vj.mode === 'revise' && (vj.status === 'queued' || vj.status === 'running'));
+  const adds = on ? (Array.isArray(vj.items) ? vj.items : []).filter(function (it) { return it.kind === 'add'; }) : [];
+  let out = '<div style="margin-top:9px">'
+    + '<button type="button" onclick="_igVisualAddAsk()" style="padding:6px 12px;border-radius:8px;'
+    + 'font-size:11.5px;font-weight:800;cursor:pointer;background:#f5f3ff;color:#6d28d9;border:1px solid #ddd6fe">'
+    + '+ AI 에게 시안 하나 더 요청</button>'
+    + '<span style="font-size:10.5px;color:#94a3b8;margin-left:8px">올라온 시안은 그대로 두고 새로 만듭니다</span>';
+  adds.forEach(function (it) {
+    out += '<div style="margin-top:7px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:8px;'
+      + 'padding:7px 10px;font-size:11px;color:#5b21b6;line-height:1.6;max-width:560px">'
+      + (vj.status === 'running' ? '⏳ <b>만드는 중</b>' : '➕ <b>새 시안 요청</b>')
+      + '<div style="color:#6d28d9;margin-top:2px">' + _igEsc(String(it.note || '')) + '</div>'
+      + (vj.status === 'running' ? ''
+        : ('<button type="button" onclick="_igVisualReviseCancel(\'' + _igEsc(it.mid) + '\')" style="border:none;background:none;'
+          + 'color:#5b21b6;cursor:pointer;font-size:10px;padding:3px 0 0;text-decoration:underline">요청 취소</button>'))
+      + '</div>';
+  });
+  return out + '</div>';
+}
+
 function _igMediaSectionHtml(d) {
   const isNew = !d || !d.id;
   const dz = 'border:1.5px dashed #cbd5e1;border-radius:10px;padding:10px 12px;background:#f8fafc;transition:border-color .12s,background .12s';
@@ -1575,7 +1608,8 @@ function _igMediaSectionHtml(d) {
         + '<input type="file" id="ig-media-input" accept="image/*,video/*" multiple onchange="_igMediaDrop(this)" style="font-size:12px">'
         + '<div style="font-size:11px;color:#94a3b8;margin-top:6px;text-align:center;pointer-events:none">여기로 끌어다 놓아도 됩니다 · 한 파일 20MB · 최대 ' + IG_MEDIA_MAX_N + '장</div>'
         + '</div>'
-        + '<div id="ig-media-box" style="margin-top:9px">' + _igMediaListHtml(d) + '</div>'))
+        + '<div id="ig-media-box" style="margin-top:9px">' + _igMediaListHtml(d) + '</div>'
+        + _igVisualAddHtml(d)))
     + _igVisualJobHtml(d)
     + '</div>';
 }
@@ -1610,10 +1644,13 @@ function _igVisualJobHtml(d) {
     + ';border-radius:9px;padding:9px 12px;font-size:11.5px;color:' + fg + ';line-height:1.7">' + html + '</div>';
   if (vj.status === 'queued' && isRev) {
     /* v2.3.985: 지시 내용은 **칸마다** 붙으니 여기서 또 적지 않는다(두 번 읽게 된다). */
-    const n = (Array.isArray(vj.items) ? vj.items : []).length;
+    const its = Array.isArray(vj.items) ? vj.items : [];
+    const nf = its.filter(function (it) { return (it.kind || 'fix') === 'fix'; }).length;
+    const na = its.length - nf;
     return box('#fffbeb', '#fde68a', '#92400e',
-      '✏️ <b>AI 시안 수정 대기</b> · ' + n + '컷 — 위에 적어 주신 컷만 고쳐 <b>새 버전으로 덧붙입니다</b>.<br>'
-      + '<span style="color:#b45309">기존 시안은 지우지 않습니다. 보통 15분 이내.</span>');
+      '✏️ <b>AI 시안 작업 대기</b> · '
+      + [nf ? ('수정 ' + nf + '컷') : '', na ? ('새 시안 ' + na + '개') : ''].filter(Boolean).join(' · ')
+      + '<br><span style="color:#b45309">기존 시안은 지우지 않고 <b>새 버전을 덧붙입니다</b>. 보통 15분 이내.</span>');
   }
   if (vj.status === 'queued') {
     return box('#faf5ff', '#e9d5ff', '#6b21a8',
@@ -1669,8 +1706,11 @@ async function _igVisualReviseAsk(mid) {
   }
   const prev = (cvj && cvj.mode === 'revise' && Array.isArray(cvj.items))
     ? (cvj.items.filter(function (it) { return String(it.mid) === String(mid); })[0] || null) : null;
-  const note = prompt('[' + (m.name || '시안') + ']' + '\n' + '이 컷을 어떻게 고칠까요?' + '\n' + '\n'
-    + '예) 글씨를 더 크게 / 배경을 밝게 / 제품을 왼쪽으로', prev ? prev.note : '');
+  const note = prompt('[' + (m.name || '시안') + '] 이 컷을 고칩니다.' + '\n'
+    + '이 컷에 있던 인물·배경·구도는 그대로 두고, 적어 주신 것만 바꿉니다.' + '\n' + '\n'
+    + '어떻게 고칠까요?  예) 글씨를 더 크게 / 배경을 밝게 / 제형 영상을 덧붙여서'
+    + '\n' + '\n' + '※ 전혀 다른 시안을 하나 더 원하시면 창을 닫고 [+ AI 에게 시안 하나 더 요청] 을 눌러 주세요.',
+    prev ? prev.note : '');
   if (note == null) return;
   if (!String(note).trim()) { alert('어떻게 고칠지 적어 주세요'); return; }
   const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
@@ -1683,7 +1723,7 @@ async function _igVisualReviseAsk(mid) {
     if (old && old.status === 'running') return arr;            // 그 사이에 집어 갔으면 둔다
     const items = (old && old.mode === 'revise' && Array.isArray(old.items))
       ? old.items.filter(function (it) { return String(it.mid) !== String(mid); }) : [];
-    items.push({ mid: String(mid), name: m.name || '', note: String(note).trim() });
+    items.push({ kind: 'fix', mid: String(mid), name: m.name || '', note: String(note).trim() });
     const log = Array.isArray(cur.log) ? cur.log.slice() : [];
     log.push({ to: '✏️ 시안 수정 요청', by: me, at: now, note: (m.name || '') + ' — ' + String(note).trim() });
     arr[i] = Object.assign({}, cur, {
@@ -1695,6 +1735,43 @@ async function _igVisualReviseAsk(mid) {
   window._IG.plans = next;
   openIgPlan(id);
   showNotif('✏️ 이 컷의 수정을 AI 에게 요청했습니다 — 보통 15분 이내', 'success');
+}
+
+/* v2.3.987: 올라온 시안은 **그대로 두고** 새 시안을 하나 더 만들어 달라고 거는 길. */
+async function _igVisualAddAsk() {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  const id = _igEditingId();
+  if (!id) { alert('기획안을 먼저 저장해 주세요'); return; }
+  const cvj = _igVisualJobOf(_igPlanById(id));
+  if (cvj && cvj.status === 'running') {
+    alert('지금 AI 가 이 기획안의 시안을 만들고 있습니다.' + '\n' + '끝난 뒤에 다시 요청해 주세요.'); return;
+  }
+  const note = prompt('올라온 시안은 그대로 두고, 새 시안을 하나 더 만듭니다.' + '\n' + '\n'
+    + '어떤 시안을 원하시나요?  예) 제형만 보여 주는 영상 / 약국 매대 배경 컷 / 성분 강조 컷');
+  if (note == null) return;
+  if (!String(note).trim()) { alert('어떤 시안인지 적어 주세요'); return; }
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const me = _igMe();
+  const key = 'add' + Date.now().toString(36);
+  const next = await _igMutateArr('igPlans', (arr) => {
+    const i = arr.findIndex(x => x && String(x.id) === String(id));
+    if (i < 0) return arr;
+    const cur = arr[i];
+    const old = _igVisualJobOf(cur);
+    if (old && old.status === 'running') return arr;
+    const items = (old && old.mode === 'revise' && Array.isArray(old.items)) ? old.items.slice() : [];
+    items.push({ kind: 'add', mid: key, name: '', note: String(note).trim() });
+    const log = Array.isArray(cur.log) ? cur.log.slice() : [];
+    log.push({ to: '➕ 새 시안 요청', by: me, at: now, note: String(note).trim() });
+    arr[i] = Object.assign({}, cur, {
+      visualJob: { status: 'queued', mode: 'revise', at: now, by: me, items: items },
+      log: log, updatedAt: now, updatedBy: me
+    });
+    return arr;
+  });
+  window._IG.plans = next;
+  openIgPlan(id);
+  showNotif('➕ 새 시안을 AI 에게 요청했습니다 — 보통 15분 이내', 'success');
 }
 
 /* v2.3.985: 걸어 둔 수정 요청을 무른다. 이미 돌고 있으면(running) 무르지 않는다 —
@@ -1760,9 +1837,13 @@ function _igVisualBrief(p) {
   const vj = _igVisualJobOf(p) || {};
   const _media = _igMediaOf(p);
   const revise = (vj.mode === 'revise' && Array.isArray(vj.items)) ? vj.items.map(function (it) {
+    const kind = it.kind || 'fix';
     const mm = _media.filter(function (x) { return String(x.id) === String(it.mid); })[0] || {};
-    return { mid: String(it.mid), name: it.name || mm.name || '', url: mm.url || '', note: it.note || '' };
-  }).filter(function (r) { return !!r.url; }) : [];
+    return { kind: kind, mid: String(it.mid), name: it.name || mm.name || '',
+             url: kind === 'fix' ? (mm.url || '') : '', note: it.note || '' };
+    /* ⚠ kind='fix' 는 url(원본)이 있어야 한다 — 그 컷을 **이어받아** 고치는 것이라서다.
+       원본을 못 집으면 처음부터 새로 만들게 되고, 그러면 지목한 컷의 인물·배경이 사라진다. */
+  }).filter(function (r) { return r.kind === 'add' || !!r.url; }) : [];
   return {
     mode: revise.length ? 'revise' : 'new', revise: revise,
     id: p.id, title: p.title || '', product: p.product || '',
@@ -1822,6 +1903,7 @@ try {
   window.igVisualRelease = igVisualRelease;
   window._igVisualReviseAsk = _igVisualReviseAsk;
   window._igVisualReviseCancel = _igVisualReviseCancel;
+  window._igVisualAddAsk = _igVisualAddAsk;
 } catch (_) {}
 
 /* 2차 검수 화면 — 상태가 '시안 검수 대기' 일 때만 크게 보여 준다. */
