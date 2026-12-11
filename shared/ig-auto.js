@@ -1558,6 +1558,7 @@ function _igMediaListHtml(plan) {
         + 'padding:6px 8px;font-size:10.5px;color:#92400e;line-height:1.6;white-space:normal;word-break:break-word">'
         + (_vj.status === 'running' ? '⏳ <b>고치는 중</b>' : '✏️ <b>수정 요청</b>')
         + '<div style="color:#b45309;margin-top:2px">' + _igEsc(String(rv.note || '')) + '</div>'
+        + _igRefsHtml(rv.refs)
         + (_vj.status === 'running' ? ''
           : ('<button type="button" onclick="_igVisualReviseCancel(\'' + _igEsc(m.id) + '\')" style="border:none;background:none;'
             + 'color:#92400e;cursor:pointer;font-size:10px;padding:3px 0 0;text-decoration:underline">요청 취소</button>'))
@@ -1588,6 +1589,7 @@ function _igVisualAddHtml(d) {
       + 'padding:7px 10px;font-size:11px;color:#5b21b6;line-height:1.6;max-width:560px">'
       + (vj.status === 'running' ? '⏳ <b>만드는 중</b>' : '➕ <b>새 시안 요청</b>')
       + '<div style="color:#6d28d9;margin-top:2px">' + _igEsc(String(it.note || '')) + '</div>'
+      + _igRefsHtml(it.refs)
       + (vj.status === 'running' ? ''
         : ('<button type="button" onclick="_igVisualReviseCancel(\'' + _igEsc(it.mid) + '\')" style="border:none;background:none;'
           + 'color:#5b21b6;cursor:pointer;font-size:10px;padding:3px 0 0;text-decoration:underline">요청 취소</button>'))
@@ -1693,6 +1695,209 @@ async function _igVisualRequeue() {
      덮어쓰거나 지우지 않는다). 마음에 안 드는 옛 컷은 사람이 [빼기] 로 뺀다.
    ⚠ 지시는 **가리킨 컷에만** 적용한다. 다른 컷까지 다시 만들지 않는다.
    ⚠ 이미 돌고 있으면(running) 걸지 않는다 — 올라오는 중인 파일과 엉킨다. */
+/* ───────── v2.3.989: 요청에 '참고 이미지·영상' 을 붙인다 ─────────
+   그때까지 수정 요청은 브라우저 기본 prompt() 라 **글자만** 받을 수 있었다.
+   사람이 레퍼런스나 제품 사진을 보여 주며 고쳐 달라고 할 길이 없었다(2026-12-11 지시).
+   그래서 전용 입력창을 만들고, 붙인 파일은 시안과 같은 Storage 에 올려 요청에 매단다. */
+const IG_REF_MAX_N = 4;                     // 한 요청에 참고 4개까지
+
+function _igRefsHtml(refs) {
+  if (!Array.isArray(refs) || !refs.length) return '';
+  const box = 'width:46px;height:46px;border-radius:6px;object-fit:cover;display:block;background:#fff;border:1px solid rgba(0,0,0,.08)';
+  return '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px">'
+    + refs.map(function (r) {
+      const inner = r.kind === 'video'
+        ? '<video src="' + _igEsc(r.url) + '" style="' + box + '" muted playsinline preload="metadata"></video>'
+        : '<img src="' + _igEsc(r.url) + '" style="' + box + '" loading="lazy" alt="">';
+      return '<a href="' + _igEsc(r.url) + '" target="_blank" rel="noopener noreferrer" title="'
+        + _igEsc(r.name || '참고') + '" style="text-decoration:none">' + inner + '</a>';
+    }).join('') + '</div>';
+}
+
+/* 참고 파일을 Storage 에 올린다. 시안(media)과 **다른 경로**(ref/)라 섞이지 않는다. */
+async function _igRefUpload(planId, file) {
+  const safe = String(file.name || 'ref').replace(/[^\w.\-가-힣]+/g, '_').slice(-60);
+  const path = 'ig/' + planId + '/ref/' + Date.now().toString(36)
+    + Math.floor(Math.random() * 1296).toString(36) + '-' + safe;
+  let url;
+  if (typeof window._storageUploadFile === 'function') {
+    url = await window._storageUploadFile(path, file);
+  } else {
+    const dataUrl = await new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(r.result); r.onerror = () => rej(new Error('파일을 읽지 못했습니다: ' + file.name));
+      r.readAsDataURL(file);
+    });
+    url = await window._storageUploadDataUrl(path, dataUrl, file.type || undefined);
+  }
+  if (!url) throw new Error('업로드가 끝나고도 주소를 받지 못했습니다: ' + file.name);
+  return {
+    id: 'r' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36),
+    name: file.name || safe, kind: _igMediaKind(file.type), url: url,
+    storagePath: path, size: file.size || 0
+  };
+}
+
+/* 요청 입력창. resolve({note, refs}) 또는 resolve(null)(취소). */
+function _igReqModal(o) {
+  return new Promise(function (resolve) {
+    const refs = Array.isArray(o.initialRefs) ? o.initialRefs.slice() : [];
+    let busy = 0, done = false;
+
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:100000;'
+      + 'display:flex;align-items:center;justify-content:center;padding:18px';
+    const card = document.createElement('div');
+    card.style.cssText = 'background:#fff;border-radius:14px;max-width:560px;width:100%;max-height:88vh;'
+      + 'overflow:auto;padding:18px 20px;box-shadow:0 18px 50px rgba(0,0,0,.3)';
+    wrap.appendChild(card);
+
+    const h = document.createElement('div');
+    h.style.cssText = 'font-size:14px;font-weight:800;color:#5b21b6;margin-bottom:8px';
+    h.textContent = o.title || '요청';
+    card.appendChild(h);
+
+    const head = document.createElement('div');
+    head.style.cssText = 'font-size:12px;color:#475569;line-height:1.65;margin-bottom:12px';
+    head.innerHTML = o.head || '';
+    card.appendChild(head);
+
+    const ta = document.createElement('textarea');
+    ta.value = o.initial || '';
+    ta.placeholder = o.placeholder || '';
+    ta.rows = 4;
+    ta.style.cssText = 'width:100%;box-sizing:border-box;border:1px solid #cbd5e1;border-radius:9px;'
+      + 'padding:9px 11px;font-size:13px;line-height:1.6;font-family:inherit;resize:vertical';
+    card.appendChild(ta);
+
+    if (o.example) {
+      const ex = document.createElement('div');
+      ex.style.cssText = 'font-size:11px;color:#94a3b8;margin-top:5px';
+      ex.textContent = o.example;
+      card.appendChild(ex);
+    }
+
+    const lab = document.createElement('div');
+    lab.style.cssText = 'font-size:12px;font-weight:700;color:#334155;margin:14px 0 6px';
+    lab.textContent = '📎 참고 이미지·영상 (선택 · 최대 ' + IG_REF_MAX_N + '개)';
+    card.appendChild(lab);
+
+    const drop = document.createElement('div');
+    drop.style.cssText = 'border:1.5px dashed #c4b5fd;border-radius:10px;background:#faf5ff;'
+      + 'padding:12px;text-align:center;font-size:11.5px;color:#7c3aed;cursor:pointer';
+    drop.textContent = '여기를 눌러 고르거나, 파일을 끌어다 놓으세요';
+    card.appendChild(drop);
+
+    const fin = document.createElement('input');
+    fin.type = 'file'; fin.accept = 'image/*,video/*'; fin.multiple = true;
+    fin.style.display = 'none';
+    card.appendChild(fin);
+
+    const strip = document.createElement('div');
+    strip.style.cssText = 'display:flex;gap:7px;flex-wrap:wrap;margin-top:9px';
+    card.appendChild(strip);
+
+    const foot = document.createElement('div');
+    foot.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-top:16px';
+    const bCancel = document.createElement('button');
+    bCancel.type = 'button'; bCancel.textContent = '취소';
+    bCancel.style.cssText = 'padding:8px 16px;border-radius:8px;border:1px solid #cbd5e1;'
+      + 'background:#fff;color:#475569;font-size:12.5px;cursor:pointer';
+    const bOk = document.createElement('button');
+    bOk.type = 'button'; bOk.textContent = o.okLabel || '요청하기';
+    bOk.style.cssText = 'padding:8px 18px;border-radius:8px;border:none;background:#7c3aed;'
+      + 'color:#fff;font-size:12.5px;font-weight:800;cursor:pointer';
+    foot.appendChild(bCancel); foot.appendChild(bOk);
+    card.appendChild(foot);
+
+    function paint() {
+      strip.innerHTML = '';
+      refs.forEach(function (r) {
+        const cell = document.createElement('div');
+        cell.style.cssText = 'position:relative;width:64px';
+        const box = 'width:64px;height:64px;border-radius:8px;object-fit:cover;display:block;'
+          + 'background:#f1f5f9;border:1px solid #e2e8f0';
+        if (r.uploading) {
+          cell.innerHTML = '<div style="' + box + ';display:flex;align-items:center;justify-content:center;'
+            + 'font-size:10px;color:#7c3aed">올리는 중</div>';
+        } else {
+          cell.innerHTML = (r.kind === 'video'
+            ? '<video src="' + _igEsc(r.url) + '" style="' + box + '" muted playsinline preload="metadata"></video>'
+            : '<img src="' + _igEsc(r.url) + '" style="' + box + '" alt="">');
+          const x = document.createElement('button');
+          x.type = 'button'; x.textContent = '✕';
+          x.title = '이 참고 파일을 뺍니다';
+          x.style.cssText = 'position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;'
+            + 'border:none;background:#1e293b;color:#fff;font-size:10px;cursor:pointer;line-height:1';
+          x.onclick = function () {
+            const i = refs.indexOf(r); if (i >= 0) refs.splice(i, 1); paint();
+          };
+          cell.appendChild(x);
+        }
+        const nm = document.createElement('div');
+        nm.style.cssText = 'font-size:9px;color:#94a3b8;margin-top:2px;white-space:nowrap;'
+          + 'overflow:hidden;text-overflow:ellipsis';
+        nm.textContent = r.name || '';
+        cell.appendChild(nm);
+        strip.appendChild(cell);
+      });
+      drop.style.display = refs.length >= IG_REF_MAX_N ? 'none' : '';
+      bOk.disabled = busy > 0;
+      bOk.style.opacity = busy > 0 ? '.5' : '1';
+      bOk.textContent = busy > 0 ? ('올리는 중 ' + busy + '개') : (o.okLabel || '요청하기');
+    }
+
+    async function take(files) {
+      const list = Array.from(files || []);
+      for (let i = 0; i < list.length; i++) {
+        if (refs.length >= IG_REF_MAX_N) { alert('참고 파일은 ' + IG_REF_MAX_N + '개까지입니다.'); break; }
+        const f = list[i];
+        if (f.size > IG_MEDIA_MAX) { alert('한 파일당 20MB까지입니다: ' + f.name); continue; }
+        const ph = { uploading: true, name: f.name, kind: _igMediaKind(f.type) };
+        refs.push(ph); busy++; paint();
+        try {
+          const r = await _igRefUpload(o.planId, f);
+          const at = refs.indexOf(ph); if (at >= 0) refs[at] = r;
+        } catch (e) {
+          const at = refs.indexOf(ph); if (at >= 0) refs.splice(at, 1);
+          alert('참고 파일을 올리지 못했습니다:\n' + ((e && e.message) || e));
+        } finally { busy--; paint(); }
+      }
+    }
+
+    drop.onclick = function () { fin.click(); };
+    fin.onchange = function () { take(fin.files); try { fin.value = ''; } catch (_) {} };
+    drop.ondragover = function (e) { e.preventDefault(); drop.style.background = '#f3e8ff'; };
+    drop.ondragleave = function () { drop.style.background = '#faf5ff'; };
+    drop.ondrop = function (e) {
+      e.preventDefault(); drop.style.background = '#faf5ff';
+      take(e.dataTransfer && e.dataTransfer.files);
+    };
+
+    function close(v) {
+      if (done) return; done = true;
+      try { document.removeEventListener('keydown', onKey, true); } catch (_) {}
+      try { wrap.remove(); } catch (_) {}
+      resolve(v);
+    }
+    function onKey(e) { if (e.key === 'Escape') { e.stopPropagation(); close(null); } }
+
+    bCancel.onclick = function () { close(null); };
+    bOk.onclick = function () {
+      if (busy > 0) return;
+      const note = String(ta.value || '').trim();
+      if (!note) { alert('어떻게 고칠지 적어 주세요'); ta.focus(); return; }
+      close({ note: note, refs: refs.filter(function (r) { return !r.uploading && r.url; }) });
+    };
+    wrap.onclick = function (e) { if (e.target === wrap) close(null); };
+    document.addEventListener('keydown', onKey, true);
+
+    document.body.appendChild(wrap);
+    paint();
+    setTimeout(function () { try { ta.focus(); } catch (_) {} }, 30);
+  });
+}
+
 async function _igVisualReviseAsk(mid) {
   if (typeof requireWrite === 'function' && !requireWrite()) return;
   const id = _igEditingId();
@@ -1706,13 +1911,20 @@ async function _igVisualReviseAsk(mid) {
   }
   const prev = (cvj && cvj.mode === 'revise' && Array.isArray(cvj.items))
     ? (cvj.items.filter(function (it) { return String(it.mid) === String(mid); })[0] || null) : null;
-  const note = prompt('[' + (m.name || '시안') + '] 이 컷을 고칩니다.' + '\n'
-    + '이 컷에 있던 인물·배경·구도는 그대로 두고, 적어 주신 것만 바꿉니다.' + '\n' + '\n'
-    + '어떻게 고칠까요?  예) 글씨를 더 크게 / 배경을 밝게 / 제형 영상을 덧붙여서'
-    + '\n' + '\n' + '※ 전혀 다른 시안을 하나 더 원하시면 창을 닫고 [+ AI 에게 시안 하나 더 요청] 을 눌러 주세요.',
-    prev ? prev.note : '');
-  if (note == null) return;
-  if (!String(note).trim()) { alert('어떻게 고칠지 적어 주세요'); return; }
+  const got = await _igReqModal({
+    planId: id,
+    title: '✏️ 시안 수정 요청',
+    head: '<b>[' + _igEsc(m.name || '시안') + ']</b> 이 컷을 고칩니다.<br>'
+      + '이 컷에 있던 <b>인물·배경·구도는 그대로 두고</b>, 적어 주신 것만 바꿉니다.<br>'
+      + '<span style="color:#94a3b8">※ 전혀 다른 시안을 하나 더 원하시면 취소하고 '
+      + '[+ AI 에게 시안 하나 더 요청] 을 눌러 주세요.</span>',
+    placeholder: '어떻게 고칠까요?',
+    example: '예) 글씨를 더 크게 / 배경을 밝게 / 제형 영상을 덧붙여서 / 붙인 레퍼런스 분위기로',
+    initial: prev ? prev.note : '',
+    initialRefs: prev ? prev.refs : []
+  });
+  if (!got) return;
+  const note = got.note;
   const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
   const me = _igMe();
   const next = await _igMutateArr('igPlans', (arr) => {
@@ -1723,9 +1935,12 @@ async function _igVisualReviseAsk(mid) {
     if (old && old.status === 'running') return arr;            // 그 사이에 집어 갔으면 둔다
     const items = (old && old.mode === 'revise' && Array.isArray(old.items))
       ? old.items.filter(function (it) { return String(it.mid) !== String(mid); }) : [];
-    items.push({ kind: 'fix', mid: String(mid), name: m.name || '', note: String(note).trim() });
+    items.push({ kind: 'fix', mid: String(mid), name: m.name || '', note: String(note).trim(),
+                 refs: got.refs });
     const log = Array.isArray(cur.log) ? cur.log.slice() : [];
-    log.push({ to: '✏️ 시안 수정 요청', by: me, at: now, note: (m.name || '') + ' — ' + String(note).trim() });
+    log.push({ to: '✏️ 시안 수정 요청', by: me, at: now,
+               note: (m.name || '') + ' — ' + String(note).trim()
+                 + (got.refs.length ? (' (참고 ' + got.refs.length + '개)') : '') });
     arr[i] = Object.assign({}, cur, {
       visualJob: { status: 'queued', mode: 'revise', at: now, by: me, items: items },
       log: log, updatedAt: now, updatedBy: me
@@ -1746,10 +1961,15 @@ async function _igVisualAddAsk() {
   if (cvj && cvj.status === 'running') {
     alert('지금 AI 가 이 기획안의 시안을 만들고 있습니다.' + '\n' + '끝난 뒤에 다시 요청해 주세요.'); return;
   }
-  const note = prompt('올라온 시안은 그대로 두고, 새 시안을 하나 더 만듭니다.' + '\n' + '\n'
-    + '어떤 시안을 원하시나요?  예) 제형만 보여 주는 영상 / 약국 매대 배경 컷 / 성분 강조 컷');
-  if (note == null) return;
-  if (!String(note).trim()) { alert('어떤 시안인지 적어 주세요'); return; }
+  const got = await _igReqModal({
+    planId: id,
+    title: '➕ 새 시안 요청',
+    head: '올라온 시안은 <b>그대로 두고</b>, 새 시안을 하나 더 만듭니다.',
+    placeholder: '어떤 시안을 원하시나요?',
+    example: '예) 제형만 보여 주는 영상 / 약국 매대 배경 컷 / 성분 강조 컷 / 붙인 레퍼런스 같은 구도로'
+  });
+  if (!got) return;
+  const note = got.note;
   const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
   const me = _igMe();
   const key = 'add' + Date.now().toString(36);
@@ -1760,9 +1980,10 @@ async function _igVisualAddAsk() {
     const old = _igVisualJobOf(cur);
     if (old && old.status === 'running') return arr;
     const items = (old && old.mode === 'revise' && Array.isArray(old.items)) ? old.items.slice() : [];
-    items.push({ kind: 'add', mid: key, name: '', note: String(note).trim() });
+    items.push({ kind: 'add', mid: key, name: '', note: String(note).trim(), refs: got.refs });
     const log = Array.isArray(cur.log) ? cur.log.slice() : [];
-    log.push({ to: '➕ 새 시안 요청', by: me, at: now, note: String(note).trim() });
+    log.push({ to: '➕ 새 시안 요청', by: me, at: now, note: String(note).trim()
+                 + (got.refs.length ? (' (참고 ' + got.refs.length + '개)') : '') });
     arr[i] = Object.assign({}, cur, {
       visualJob: { status: 'queued', mode: 'revise', at: now, by: me, items: items },
       log: log, updatedAt: now, updatedBy: me
@@ -1840,7 +2061,11 @@ function _igVisualBrief(p) {
     const kind = it.kind || 'fix';
     const mm = _media.filter(function (x) { return String(x.id) === String(it.mid); })[0] || {};
     return { kind: kind, mid: String(it.mid), name: it.name || mm.name || '',
-             url: kind === 'fix' ? (mm.url || '') : '', note: it.note || '' };
+             url: kind === 'fix' ? (mm.url || '') : '', note: it.note || '',
+             /* v2.3.989: 사람이 붙인 참고 이미지·영상. 에이전트는 **반드시 내려받아 보고** 쓴다. */
+             refs: (Array.isArray(it.refs) ? it.refs : []).map(function (r) {
+               return { name: r.name || '', kind: r.kind || 'image', url: r.url || '' };
+             }).filter(function (r) { return !!r.url; }) };
     /* ⚠ kind='fix' 는 url(원본)이 있어야 한다 — 그 컷을 **이어받아** 고치는 것이라서다.
        원본을 못 집으면 처음부터 새로 만들게 되고, 그러면 지목한 컷의 인물·배경이 사라진다. */
   }).filter(function (r) { return r.kind === 'add' || !!r.url; }) : [];
@@ -1943,7 +2168,8 @@ function _igReviewHtml(plan) {
           + (rv ? ('<div style="margin-top:5px;background:#fffbeb;border:1px solid #fde68a;border-radius:7px;'
             + 'padding:6px 8px;font-size:10.5px;color:#92400e;line-height:1.55">'
             + (vj.status === 'running' ? '⏳ <b>고치는 중</b>' : '✏️ <b>수정 요청</b>')
-            + '<div style="color:#b45309;margin-top:1px">' + _igEsc(String(rv.note || '')) + '</div></div>') : '')
+            + '<div style="color:#b45309;margin-top:1px">' + _igEsc(String(rv.note || '')) + '</div>'
+            + _igRefsHtml(rv.refs) + '</div>') : '')
           + '</div>';
         }).join('')
         + '</div>'
