@@ -1911,15 +1911,45 @@ function _igReviewHtml(plan) {
   if (!plan || plan.status !== 'visual') return '';
   const list = _igMediaOf(plan);
   const head = '<div style="font-size:12.5px;font-weight:800;color:#86198f;margin-bottom:8px">🔍 시안 검수 (2차)</div>';
+  /* v2.3.988: 사람이 검수하는 **바로 그 자리**에서 고치고 뺄 수 있어야 한다(2026-12-11 지시).
+     전에는 이 화면에 버튼이 없어, 창을 닫고 아래 편집칸까지 내려가야 했다.
+     ⚠ 버튼은 <a> **밖**에 둔다 — 안에 넣으면 누를 때 원본 보기로 넘어가 버린다. */
+  const vj = _igVisualJobOf(plan);
+  const revOn = !!(vj && vj.mode === 'revise' && (vj.status === 'queued' || vj.status === 'running'));
+  const revOf = function (mid) {
+    if (!revOn || !Array.isArray(vj.items)) return null;
+    return vj.items.filter(function (it) {
+      return (it.kind || 'fix') === 'fix' && String(it.mid) === String(mid);
+    })[0] || null;
+  };
+  const btn = function (fn, mid, color, label, title) {
+    return '<button type="button" onclick="' + fn + '(\'' + _igEsc(mid) + '\')" title="' + title + '"'
+      + ' style="border:none;background:none;color:' + color + ';cursor:pointer;font-size:10.5px;'
+      + 'padding:0;font-weight:700">' + label + '</button>';
+  };
   const body = list.length
-    ? ('<div style="display:flex;flex-wrap:wrap;gap:10px">'
-        + list.map(m => '<a href="' + _igEsc(m.url) + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none">'
+    ? ('<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start">'
+        + list.map(function (m) {
+          const rv = revOf(m.id);
+          return '<div style="width:' + (rv ? 210 : 148) + 'px">'
+          + '<a href="' + _igEsc(m.url) + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;display:block">'
           + _igMediaThumbHtml(m, true)
-          + '<div style="font-size:10.5px;color:#64748b;width:148px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'
-          + _igEsc(m.name) + '</div></a>').join('')
+          + '<div style="font-size:10.5px;color:#64748b;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'
+          + _igEsc(m.name) + '</div></a>'
+          + '<div style="display:flex;gap:10px;align-items:center;margin-top:3px">'
+          + btn('_igVisualReviseAsk', m.id, '#7c3aed', '✏️ 수정', '이 컷만 AI 에게 고쳐 달라고 합니다')
+          + btn('_igMediaRemove', m.id, '#b91c1c', '빼기', '목록에서만 뺍니다 — 파일은 저장소에 남습니다')
+          + '</div>'
+          + (rv ? ('<div style="margin-top:5px;background:#fffbeb;border:1px solid #fde68a;border-radius:7px;'
+            + 'padding:6px 8px;font-size:10.5px;color:#92400e;line-height:1.55">'
+            + (vj.status === 'running' ? '⏳ <b>고치는 중</b>' : '✏️ <b>수정 요청</b>')
+            + '<div style="color:#b45309;margin-top:1px">' + _igEsc(String(rv.note || '')) + '</div></div>') : '')
+          + '</div>';
+        }).join('')
         + '</div>'
         + '<div style="font-size:11.5px;color:#86198f;margin-top:9px">위 ' + list.length + '개 시안과 아래 카피를 같이 보고 '
-        + '<b>[✅ 시안 승인 (2차)]</b> 또는 <b>[반려]</b> 를 눌러 주세요. 눌러서 원본 크기로 볼 수 있습니다.</div>')
+        + '<b>[✅ 시안 승인 (2차)]</b> 또는 <b>[반려]</b> 를 눌러 주세요. 눌러서 원본 크기로 볼 수 있습니다.<br>'
+        + '고칠 곳이 있으면 그 시안 밑의 <b>[✏️ 수정]</b>, 뺄 것은 <b>[빼기]</b> 를 누르세요.</div>')
     : '<div style="font-size:11.5px;color:#b91c1c">⚠️ 올라온 시안이 없습니다 — 아래에서 올린 뒤 검수해 주세요.</div>';
   return '<div style="background:#fdf4ff;border:1px solid #f5d0fe;border-radius:10px;padding:12px 14px;margin-bottom:12px">' + head + body + '</div>';
 }
