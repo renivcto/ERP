@@ -1933,7 +1933,12 @@ async function _igVisualReviseAsk(mid) {
     const cur = arr[i];
     const old = _igVisualJobOf(cur);
     if (old && old.status === 'running') return arr;            // 그 사이에 집어 갔으면 둔다
-    const items = (old && old.mode === 'revise' && Array.isArray(old.items))
+    /* v2.3.990: 끝난 작업표(done/error)의 항목을 물려받지 않는다.
+       그때까지는 status 를 보지 않고 items 를 그대로 이어 붙여, 새 요청을 하나 걸면
+       **이미 끝낸 요청까지 다시 queued 로 되살아났다**. 시안을 두 번 만들게 된다.
+       아직 아무도 집어 가지 않은 queued 일 때만 이어 붙인다. */
+    const keep = !!(old && old.mode === 'revise' && old.status === 'queued' && Array.isArray(old.items));
+    const items = keep
       ? old.items.filter(function (it) { return String(it.mid) !== String(mid); }) : [];
     items.push({ kind: 'fix', mid: String(mid), name: m.name || '', note: String(note).trim(),
                  refs: got.refs });
@@ -1979,7 +1984,12 @@ async function _igVisualAddAsk() {
     const cur = arr[i];
     const old = _igVisualJobOf(cur);
     if (old && old.status === 'running') return arr;
-    const items = (old && old.mode === 'revise' && Array.isArray(old.items)) ? old.items.slice() : [];
+    /* v2.3.990: 끝난 작업표(done/error)의 항목을 물려받지 않는다.
+       그때까지는 status 를 보지 않고 items 를 그대로 이어 붙여, 새 요청을 하나 걸면
+       **이미 끝낸 요청까지 다시 queued 로 되살아났다**. 시안을 두 번 만들게 된다.
+       아직 아무도 집어 가지 않은 queued 일 때만 이어 붙인다. */
+    const keep = !!(old && old.mode === 'revise' && old.status === 'queued' && Array.isArray(old.items));
+    const items = keep ? old.items.slice() : [];
     items.push({ kind: 'add', mid: key, name: '', note: String(note).trim(), refs: got.refs });
     const log = Array.isArray(cur.log) ? cur.log.slice() : [];
     log.push({ to: '➕ 새 시안 요청', by: me, at: now, note: String(note).trim()
