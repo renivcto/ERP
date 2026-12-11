@@ -359,7 +359,14 @@ function openIgPlan(id) {
   const ov = document.createElement('div');
   ov.id = 'ig-plan-overlay';
   ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99985;display:flex;align-items:flex-start;justify-content:center;padding:34px 16px;overflow-y:auto';
-  ov.onclick = (e) => { if (e.target === ov) closeIgPlan(); };
+  /* v2.3.991: 입력칸에서 **왼쪽으로 드래그해 글자를 고르면 창이 닫히던 버그**(2026-12-11 보고).
+     브라우저는 누른 곳과 뗀 곳이 다르면 click 을 **둘의 공통 조상**에서 쏜다. 후킹 문구 칸에서
+     카드 바깥까지 끌면 공통 조상이 오버레이라 `e.target === ov` 가 참이 되고, '바깥을 눌렀다'로
+     잘못 세어 닫혔다. 적던 글이 통째로 날아간다.
+     → **누를 때도 오버레이였을 때만** 닫는다. */
+  let _ovDown = false;
+  ov.addEventListener('mousedown', function (e) { _ovDown = (e.target === ov); });
+  ov.onclick = (e) => { if (e.target === ov && _ovDown) closeIgPlan(); };
   ov.innerHTML = '<div onclick="event.stopPropagation()" style="background:#fff;border-radius:14px;width:720px;max-width:96vw;box-shadow:0 20px 56px rgba(0,0,0,.33);overflow:hidden;margin:auto">'
     + '<div style="display:flex;align-items:center;justify-content:space-between;padding:15px 20px;background:linear-gradient(135deg,#fbcfe8,#c7d2fe)">'
     + '<span style="font-size:15.5px;font-weight:800;color:#500724">📸 ' + (isNew ? '새 기획 요청' : '콘텐츠 기획') + '</span>'
@@ -1889,7 +1896,10 @@ function _igReqModal(o) {
       if (!note) { alert('어떻게 고칠지 적어 주세요'); ta.focus(); return; }
       close({ note: note, refs: refs.filter(function (r) { return !r.uploading && r.url; }) });
     };
-    wrap.onclick = function (e) { if (e.target === wrap) close(null); };
+    /* v2.3.991: 위와 같은 이유 — 적다가 드래그했다고 요청 창이 닫히면 안 된다. */
+    let _wrapDown = false;
+    wrap.addEventListener('mousedown', function (e) { _wrapDown = (e.target === wrap); });
+    wrap.onclick = function (e) { if (e.target === wrap && _wrapDown) close(null); };
     document.addEventListener('keydown', onKey, true);
 
     document.body.appendChild(wrap);
