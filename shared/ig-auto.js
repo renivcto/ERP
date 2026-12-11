@@ -467,7 +467,6 @@ function _igPlanActionsHtml(isNew, d) {
   }
   else if (st === 'review') { out += btn('반려', '_igPlanReject()', red); out += btn('✅ 기획 승인 (1차)', '_igPlanSave(\'approved\')', pink); }
   else if (st === 'approved') {
-    out += btn('🎨 AI 시안 다시 요청', '_igVisualRequeue()', vio);
     out += btn('🎨 시안 검수 요청', '_igAskVisual()', pink);
   }
   else if (st === 'visual') { out += btn('반려', '_igPlanReject()', red); out += btn('✅ 시안 승인 (2차)', '_igPlanSave(\'ready\')', pink); }
@@ -1590,7 +1589,23 @@ function _igVisualAddHtml(d) {
     + '<button type="button" onclick="_igVisualAddAsk()" style="padding:6px 12px;border-radius:8px;'
     + 'font-size:11.5px;font-weight:800;cursor:pointer;background:#f5f3ff;color:#6d28d9;border:1px solid #ddd6fe">'
     + '+ AI 에게 시안 하나 더 요청</button>'
-    + '<span style="font-size:10.5px;color:#94a3b8;margin-left:8px">올라온 시안은 그대로 두고 새로 만듭니다</span>';
+    /* v2.3.992: 기획안을 고쳤을 때 쓰는 길. 위 버튼은 '하나 더', 이 버튼은 '전체 새로'. */
+    + '<button type="button" onclick="_igVisualRequeue()" style="padding:6px 12px;border-radius:8px;'
+    + 'font-size:11.5px;font-weight:800;cursor:pointer;background:#fff7ed;color:#c2410c;'
+    + 'border:1px solid #fed7aa;margin-left:7px">🎨 고친 기획안으로 시안 전체 새로</button>'
+    + '<div style="font-size:10.5px;color:#94a3b8;margin-top:5px">둘 다 올라온 시안을 지우지 않습니다 — 새로 만들어 더합니다</div>';
+  const redo = (vj && vj.mode === 'redo' && (vj.status === 'queued' || vj.status === 'running')) ? vj : null;
+  if (redo) {
+    out += '<div style="margin-top:7px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;'
+      + 'padding:7px 10px;font-size:11px;color:#9a3412;line-height:1.6;max-width:560px">'
+      + (redo.status === 'running' ? '⏳ <b>시안 전체를 새로 만드는 중</b>' : '🎨 <b>시안 전체 새로 요청</b>')
+      + '<div style="color:#c2410c;margin-top:2px">' + _igEsc(String(redo.note || '')) + '</div>'
+      + _igRefsHtml(redo.refs)
+      + (redo.status === 'running' ? ''
+        : ('<button type="button" onclick="_igVisualRedoCancel()" style="border:none;background:none;'
+          + 'color:#9a3412;cursor:pointer;font-size:10px;padding:3px 0 0;text-decoration:underline">요청 취소</button>'))
+      + '</div>';
+  }
   adds.forEach(function (it) {
     out += '<div style="margin-top:7px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:8px;'
       + 'padding:7px 10px;font-size:11px;color:#5b21b6;line-height:1.6;max-width:560px">'
@@ -1680,20 +1695,73 @@ function _igVisualJobHtml(d) {
 }
 
 /* 사람이 다시 걸고 싶을 때 (실패했거나, 올린 시안이 마음에 안 들 때) */
+/* v2.3.992: [🎨 시안 전체 새로] — 기획안(후킹 문구·캡션·비주얼)을 고친 뒤 **시안을 처음부터
+   다시** 받는 길. 그때까지 이 버튼은 `visualJob={status:'queued'}` 만 적었는데, mode 가 없어
+   `_igVisualTakeable` 의 마지막 줄(`approved && 시안 0장`)로 떨어졌다. 시안이 한 장이라도
+   올라와 있으면 로봇이 건너뛰어, "다시 걸었습니다" 라고 떠도 **아무 일도 일어나지 않았다**
+   (2026-12-11 확인). mode='redo' 를 두어 시안이 있어도 집어 가게 한다.
+   ⚠ 기존 시안은 **지우지 않는다** — 새로 만들어 덧붙인다. 옛 컷은 사람이 [빼기] 로 뺀다. */
 async function _igVisualRequeue() {
   if (typeof requireWrite === 'function' && !requireWrite()) return;
   const id = _igEditingId();
   if (!id) { alert('기획안을 먼저 저장해 주세요'); return; }
+  const p = _igPlanById(id);
+  const cvj = _igVisualJobOf(p);
+  if (cvj && cvj.status === 'running') {
+    alert('지금 AI 가 시안을 만들고 있습니다.\n끝난 뒤에 다시 요청해 주세요.');
+    return;
+  }
+  const got = await _igReqModal({
+    planId: id,
+    title: '🎨 시안 전체 새로 요청',
+    head: '올라온 시안은 <b>그대로 두고</b>, 고친 기획안으로 시안을 <b>처음부터 다시</b> 만듭니다.<br>'
+      + '<span style="color:#b45309">※ 고친 내용이 반영되려면 먼저 <b>[💾 저장]</b> 을 누르셔야 합니다 — '
+      + '요청은 저장된 기획안만 읽습니다.</span>',
+    placeholder: '어떤 방향으로 만들까요?',
+    example: '예) 고친 캡션 톤에 맞춰 차분하게 / 인물 대신 제형 위주로 / 붙인 레퍼런스 구도로',
+    initial: '고친 기획안(후킹 문구·캡션)에 맞춰 시안을 새로 만들어 주세요.',
+    okLabel: '새로 요청하기'
+  });
+  if (!got) return;
   const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const me = _igMe();
   const next = await _igMutateArr('igPlans', (arr) => {
     const i = arr.findIndex(x => x && String(x.id) === String(id));
     if (i < 0) return arr;
-    arr[i] = Object.assign({}, arr[i], { visualJob: { status: 'queued', at: now, by: _igMe() } });
+    const old = _igVisualJobOf(arr[i]);
+    if (old && old.status === 'running') return arr;          // 그 사이에 집어 갔으면 둔다
+    const log = Array.isArray(arr[i].log) ? arr[i].log.slice() : [];
+    log.push({ to: '🎨 시안 전체 새로', by: me, at: now, note: got.note
+                 + (got.refs.length ? (' (참고 ' + got.refs.length + '개)') : '') });
+    arr[i] = Object.assign({}, arr[i], {
+      visualJob: { status: 'queued', mode: 'redo', at: now, by: me,
+                   note: got.note, refs: got.refs },
+      log: log
+    });
     return arr;
   });
   window._IG.plans = next;
   openIgPlan(id);
-  showNotif('🎨 AI 시안 제작을 다시 걸었습니다', 'success');
+  showNotif('🎨 고친 기획안으로 시안을 새로 요청했습니다 — 보통 15분 이내', 'success');
+}
+
+/* 아직 아무도 집어 가지 않았을 때만 거둬들인다. */
+async function _igVisualRedoCancel() {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  const id = _igEditingId();
+  if (!id) return;
+  const next = await _igMutateArr('igPlans', (arr) => {
+    const i = arr.findIndex(x => x && String(x.id) === String(id));
+    if (i < 0) return arr;
+    const old = _igVisualJobOf(arr[i]);
+    if (!old || old.mode !== 'redo' || old.status !== 'queued') return arr;
+    const c = Object.assign({}, arr[i]); delete c.visualJob;
+    arr[i] = c;
+    return arr;
+  });
+  window._IG.plans = next;
+  openIgPlan(id);
+  showNotif('요청을 취소했습니다', 'success');
 }
 
 /* v2.3.984: 올라온 시안을 **그 컷만 콕 집어** 고쳐 달라고 거는 길.
@@ -2063,6 +2131,8 @@ function _igVisualTakeable(p) {
     if (st !== 'visual' && st !== 'approved') return false;
     return !!(Array.isArray(vj.items) && vj.items.length);
   }
+  /* v2.3.992: 전체 새로. 시안이 이미 올라와 있어도 집어 간다(그게 이 길의 존재 이유다). */
+  if (vj.mode === 'redo') return st === 'visual' || st === 'approved';
   return st === 'approved' && !_igMediaOf(p).length;
 }
 
@@ -2090,7 +2160,15 @@ function _igVisualBrief(p) {
        원본을 못 집으면 처음부터 새로 만들게 되고, 그러면 지목한 컷의 인물·배경이 사라진다. */
   }).filter(function (r) { return r.kind === 'add' || !!r.url; }) : [];
   return {
-    mode: revise.length ? 'revise' : 'new', revise: revise,
+    mode: vj.mode === 'redo' ? 'redo' : (revise.length ? 'revise' : 'new'), revise: revise,
+    /* v2.3.992: mode='redo' 면 기존 시안은 두고 **전체를 새로** 만든다. 사람이 적은 방향과
+       붙인 참고가 여기 실린다. 기존 시안 목록은 아래 madeAlready 로 알려 준다(겹치지 말라고). */
+    redoNote: vj.mode === 'redo' ? (vj.note || '') : '',
+    redoRefs: vj.mode === 'redo'
+      ? (Array.isArray(vj.refs) ? vj.refs : []).map(function (r) {
+          return { name: r.name || '', kind: r.kind || 'image', url: r.url || '' };
+        }).filter(function (r) { return !!r.url; }) : [],
+    madeAlready: _media.map(function (m) { return m.name || ''; }),
     id: p.id, title: p.title || '', product: p.product || '',
     mediaType: p.mediaType || 'feed', targetDate: p.targetDate || '',
     hook: p.hook || '', caption: p.caption || '', hashtags: p.hashtags || '',
@@ -2149,6 +2227,8 @@ try {
   window._igVisualReviseAsk = _igVisualReviseAsk;
   window._igVisualReviseCancel = _igVisualReviseCancel;
   window._igVisualAddAsk = _igVisualAddAsk;
+  window._igVisualRequeue = _igVisualRequeue;
+  window._igVisualRedoCancel = _igVisualRedoCancel;
 } catch (_) {}
 
 /* 2차 검수 화면 — 상태가 '시안 검수 대기' 일 때만 크게 보여 준다. */
