@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.993';
+const ERP_VERSION = 'v2.3.994';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -62151,6 +62151,13 @@ const _MIG_TARGETS = [
   ['newProducts',      'productImgs',     'arr'],
   ['newProducts',      'productImg',      'str'],
   ['newProducts',      'formulationImgs', 'arr'],
+  // v2.3.994: 아래 넷이 목록에서 빠져 있어 base64 가 계속 쌓였다.
+  //   신제품은 복수형(…Imgs)만 있고 단수형 두 개가 없었다.
+  //   사양서는 모양이 다르다 — 객체 배열이지만 값이 '.data' 가 아니라 '.src' 다('objs:src').
+  ['newProducts',      'formulationImg',  'str'],
+  ['newProducts',      'packagingImg',    'str'],
+  ['partSpecs',        'labelImages',     'objs:src'],
+  ['partSpecs',        'packagingImages', 'objs:src'],
 ];
 const _MIG_MIN = 20 * 1024;   // 20KB 미만은 그대로 둔다(옮겨봐야 이득이 없다)
 
@@ -62173,10 +62180,12 @@ function _migSlots(rec, field, kind) {
     if (Array.isArray(a)) a.forEach((v, i) => {
       if (_migIsInline(v)) out.push({ get: () => a[i], set: u => { a[i] = u; }, tag: field + '[' + i + ']' });
     });
-  } else if (kind === 'objs') {
+  } else if (kind === 'objs' || kind.indexOf('objs:') === 0) {
+    // v2.3.994: 'objs' = o.data (종전) · 'objs:src' = o.src (사양서 라벨·포장 이미지)
+    const prop = (kind.indexOf('objs:') === 0) ? kind.slice(5) : 'data';
     const a = rec[field];
     if (Array.isArray(a)) a.forEach((o, i) => {
-      if (o && _migIsInline(o.data)) out.push({ get: () => o.data, set: u => { o.data = u; }, tag: field + '[' + i + '].data' });
+      if (o && _migIsInline(o[prop])) out.push({ get: () => o[prop], set: u => { o[prop] = u; }, tag: field + '[' + i + '].' + prop });
     });
   }
   return out;
