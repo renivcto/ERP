@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.995';
+const ERP_VERSION = 'v2.3.996';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -8201,7 +8201,10 @@ async function _doSaveDataInner() {
   //            → Firestore 단일 문서 1MB 제한 대응 (items 문서 비대화 방지)
   const SMALL_FIELD_KEYS = new Set(['id','code','name','type','spec','price','stock','minStock','maxStock','lot','expiry','vendorId','material','note','unit','moq','leadTime']);
   dbToSave.items.forEach((item, i) => {
-    if (item.image && item.image.length > 100) {
+    // v2.3.996: Storage URL(~250자)·기존 마커를 마커로 덮지 않는다.
+    //   이관(migrateBase64)으로 받은 주소가 저장 때마다 '__idb__' 로 바뀌어
+    //   서버에 주소가 영영 안 들어가고, 이관이 조용히 되돌아갔다(v2.3.365 와 같은 클래스).
+    if (item.image && item.image.length > 100 && item.image !== '__idb__' && !_stoIsHttp(item.image)) {
       idbSet('item_img_' + item.id, item.image);
       // v1.9.376: 품목 이미지를 Firestore 에도 백업 (IDB 손실 시 복구용)
       try { _saveSharedItemImage(item.id, item.image, item.name); } catch(_){}
@@ -8211,7 +8214,8 @@ async function _doSaveDataInner() {
     Object.keys(item).forEach(k => {
       if (k === 'image') return; // 이미 처리됨
       const v = item[k];
-      if (typeof v === 'string' && v.length > 1000 && !SMALL_FIELD_KEYS.has(k)) {
+      if (typeof v === 'string' && v.length > 1000 && !SMALL_FIELD_KEYS.has(k)
+          && v !== '__idb__' && !_stoIsHttp(v)) {   // v2.3.996: Storage URL 보호
         try { idbSet('item_field_' + item.id + '_' + k, v); } catch(_){}
         dbToSave.items[i][k] = '__idb__';
       }
@@ -8228,7 +8232,7 @@ async function _doSaveDataInner() {
           if (k === 'image') return;
           if (SMALL_FIELD_KEYS.has(k)) return;
           const v = item[k];
-          if (typeof v === 'string' && v.length > 200 && v !== '__idb__') {
+          if (typeof v === 'string' && v.length > 200 && v !== '__idb__' && !_stoIsHttp(v)) {
             try { idbSet('item_field_' + item.id + '_' + k, v); } catch(_){}
             dbToSave.items[i][k] = '__idb__';
           }
@@ -8646,7 +8650,8 @@ async function _doSaveDataInner() {
       // 단일 이미지 필드
       ['productImg','formulationImg','packagingImg'].forEach(field => {
         const v = np[field];
-        if (typeof v === 'string' && v !== '__idb__' && v.length > 100) {
+        // v2.3.996: Storage URL 은 그대로 둔다(마커화하면 서버에 주소가 안 남는다)
+        if (typeof v === 'string' && v !== '__idb__' && v.length > 100 && !_stoIsHttp(v)) {
           try {
             idbSet('newProduct_' + np.id + '_' + field, v);
             _v280Offload.bytes += v.length;
@@ -8660,6 +8665,7 @@ async function _doSaveDataInner() {
         if (!Array.isArray(np[field])) return;
         np[field].forEach((src, idx) => {
           if (typeof src !== 'string' || src === '__idb__' || src.length <= 100) return;
+          if (_stoIsHttp(src)) return;   // v2.3.996: Storage URL 보호
           try {
             idbSet('newProduct_' + np.id + '_' + field + '_' + idx, src);
             _v280Offload.bytes += src.length;
