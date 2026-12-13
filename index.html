@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.996';
+const ERP_VERSION = 'v2.3.997';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -62168,13 +62168,18 @@ const _MIG_TARGETS = [
   //   사양서는 모양이 다르다 — 객체 배열이지만 값이 '.data' 가 아니라 '.src' 다('objs:src').
   ['newProducts',      'formulationImg',  'str'],
   ['newProducts',      'packagingImg',    'str'],
-  ['partSpecs',        'labelImages',     'objs:src'],
-  ['partSpecs',        'packagingImages', 'objs:src'],
+  // v2.3.997: 4번째 칸 = 이 대상에만 쓰는 최소 크기(바이트). 없으면 _MIG_MIN(20KB).
+  //   사양서 라벨은 장당 6~17KB 라 20KB 기준으로는 한 장도 안 걸렸다(실측 27장 270KB).
+  //   한 장은 작아도 사양서 한 건이 통째로 메모리에 얹히므로 낮출 값어치가 있다.
+  ['partSpecs',        'labelImages',     'objs:src',  4 * 1024],
+  ['partSpecs',        'packagingImages', 'objs:src',  4 * 1024],
 ];
 const _MIG_MIN = 20 * 1024;   // 20KB 미만은 그대로 둔다(옮겨봐야 이득이 없다)
 
-function _migIsInline(v) {
-  return typeof v === 'string' && v.length >= _MIG_MIN && v.indexOf('data:') === 0;
+function _migIsInline(v, min) {
+  // v2.3.997: min 을 주면 그 대상에만 쓰는 기준. 안 주면 종전대로 _MIG_MIN.
+  const lim = (typeof min === 'number' && min > 0) ? min : _MIG_MIN;
+  return typeof v === 'string' && v.length >= lim && v.indexOf('data:') === 0;
 }
 function _migExt(dataUrl) {
   const m = /^data:([^;,]+)/.exec(String(dataUrl || ''));
@@ -62183,34 +62188,35 @@ function _migExt(dataUrl) {
             'application/pdf':'pdf' })[mime] || 'bin';
 }
 /* 레코드 안의 이관 대상 슬롯을 모은다 — get/set 으로 읽고 쓴다 */
-function _migSlots(rec, field, kind) {
+function _migSlots(rec, field, kind, min) {
   const out = [];
   if (kind === 'str') {
-    if (_migIsInline(rec[field])) out.push({ get: () => rec[field], set: u => { rec[field] = u; }, tag: field });
+    if (_migIsInline(rec[field], min)) out.push({ get: () => rec[field], set: u => { rec[field] = u; }, tag: field });
   } else if (kind === 'arr') {
     const a = rec[field];
     if (Array.isArray(a)) a.forEach((v, i) => {
-      if (_migIsInline(v)) out.push({ get: () => a[i], set: u => { a[i] = u; }, tag: field + '[' + i + ']' });
+      if (_migIsInline(v, min)) out.push({ get: () => a[i], set: u => { a[i] = u; }, tag: field + '[' + i + ']' });
     });
   } else if (kind === 'objs' || kind.indexOf('objs:') === 0) {
     // v2.3.994: 'objs' = o.data (종전) · 'objs:src' = o.src (사양서 라벨·포장 이미지)
     const prop = (kind.indexOf('objs:') === 0) ? kind.slice(5) : 'data';
     const a = rec[field];
     if (Array.isArray(a)) a.forEach((o, i) => {
-      if (o && _migIsInline(o[prop])) out.push({ get: () => o[prop], set: u => { o[prop] = u; }, tag: field + '[' + i + '].' + prop });
+      if (o && _migIsInline(o[prop], min)) out.push({ get: () => o[prop], set: u => { o[prop] = u; }, tag: field + '[' + i + '].' + prop });
     });
   }
   return out;
 }
 function _migScan() {
   const rows = [];
-  _MIG_TARGETS.forEach(([col, field, kind]) => {
+  _MIG_TARGETS.forEach(([col, field, kind, min]) => {
     const arr = DB[col];
     if (!Array.isArray(arr)) return;
     arr.forEach(rec => {
       if (!rec) return;
-      _migSlots(rec, field, kind).forEach(s => {
-        rows.push({ col, field, kind, id: rec.id, rec, slot: s, bytes: String(s.get()).length });
+      _migSlots(rec, field, kind, min).forEach(s => {
+        // v2.3.997: min 을 행에 남긴다 — 업로드 직전 멱등 재확인이 같은 기준을 봐야 한다
+        rows.push({ col, field, kind, min: min, id: rec.id, rec, slot: s, bytes: String(s.get()).length });
       });
     });
   });
@@ -62257,7 +62263,7 @@ async function migrateBase64(opts) {
   for (const r of recs) {
     for (const s of r.slots) {
       const val = s.slot.get();
-      if (!_migIsInline(val)) continue;                 // 그새 바뀌었으면 건너뛴다(멱등)
+      if (!_migIsInline(val, s.min)) continue;          // 그새 바뀌었으면 건너뛴다(멱등)
       const path = 'erp/migrated/' + r.col + '/' + String(r.id).replace(/[^\w-]/g, '') + '/'
         + s.slot.tag.replace(/[^\w]/g, '_') + '_' + Date.now() + '.' + _migExt(val);
       try {
