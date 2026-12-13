@@ -5574,7 +5574,7 @@ EXP YYYYMMDD 까지</textarea></div>
     </div>
     <div class="modal-ft" style="justify-content:space-between;flex-shrink:0">
       <button class="btn btn-danger btn-sm" id="np-delete-btn" style="display:none" onclick="deleteNewProduct()">🗑️ 삭제</button>
-      <div style="display:flex;gap:8px"><button class="btn btn-outline" onclick="closeModal('add-newproduct')">취소</button><button class="btn btn-primary" onclick="saveNewProduct()">저장</button></div>
+      <div style="display:flex;gap:8px"><button class="btn btn-outline" onclick="closeModal('add-newproduct')">취소</button><button class="btn btn-primary" id="np-save-btn" onclick="saveNewProduct()">저장</button></div>
     </div>
   </div>
 </div>
@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.992';
+const ERP_VERSION = 'v2.3.993';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -57298,6 +57298,30 @@ function openNewProductModal(editId) {
 }
 
 // ── 저장 ──
+/* v2.3.993: localStorage 에 DB 를 넣되, 넘치면 **무거운 컬렉션부터 빼고** 다시 시도한다.
+   빠진 컬렉션은 Firestore/IDB 에 그대로 있고, 다음 로드 때 머지로 돌아온다 — 데이터는 안 잃는다.
+   본 저장 경로(v2.3.172)가 쓰던 사다리와 같은 방식을 fast-path 에서도 쓰려고 뽑아낸 것이다.
+   true = 어떤 형태로든 캐시에 들어갔다, false = 캐시는 포기(서버 저장과는 무관). */
+const _LS_HEAVY_ORDER = ['approvalComments', 'items', 'shopOrders', 'stockHistory', 'feedPosts',
+                         'archivedItems', 'partSpecs', 'cs', 'insights', 'newProducts', 'quotes'];
+function _lsWriteDbSlim(dbObj) {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(dbObj)); return true; } catch (e) {
+    if (!e || e.name !== 'QuotaExceededError') { console.warn('localStorage 저장 실패:', e); return false; }
+  }
+  for (let i = 1; i <= _LS_HEAVY_ORDER.length; i++) {
+    try {
+      const slim = Object.assign({}, dbObj);
+      for (let j = 0; j < i; j++) slim[_LS_HEAVY_ORDER[j]] = [];
+      slim._lsTrimmedV172 = _LS_HEAVY_ORDER.slice(0, i);
+      localStorage.setItem(STORE_KEY, JSON.stringify(slim));
+      console.warn('💾 [v2.3.993] 슬림 캐시 저장 — 제외(서버에는 그대로):', slim._lsTrimmedV172.join(', '));
+      return true;
+    } catch (_) { /* 더 빼고 재시도 */ }
+  }
+  console.warn('💾 [v2.3.993] 캐시는 건너뜀 — Firestore/IDB 로만 동작');
+  return false;
+}
+
 function saveNewProduct() {
   const name = (document.getElementById('np-name') || {}).value?.trim();
   if (!name) { showNotif('프로젝트명을 입력하세요', 'error'); return; }
@@ -57381,10 +57405,12 @@ function saveNewProduct() {
 
   // v2.3.2: localStorage 동기 즉시 저장 (Firestore 안 끝나도 새로고침 시 유지)
   // v2.3.707: 쓰기 전에 자리를 만든다 — 안 그러면 QuotaExceededError 로 로컬 캐시가 통째로 실패한다
+  // v2.3.993: 여기만 **민낯 setItem** 이라 DB 가 5MB 를 넘긴 뒤로 **매번** 실패했다.
+  //   본 저장 경로(_doSaveDataInner)에는 무거운 컬렉션을 빼고 다시 넣는 슬림 폴백이 있는데
+  //   이 fast-path 에는 없었다. 그래서 저장은 멀쩡히 끝나는데도 성공 메시지에
+  //   "(로컬 캐시는 용량 부족으로 건너뜀)" 이 늘 붙어, 사람이 오류로 읽었다(2026-12-13 보고).
   try { if (typeof _lsAutoTidy === 'function') _lsAutoTidy(); } catch(_){}
-  let _lsOk = true;
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(DB)); }
-  catch(e) { _lsOk = false; console.warn('localStorage 저장 실패:', e); }
+  const _lsOk = _lsWriteDbSlim(DB);
   // 전용 백업 (newProducts_backup) 도 즉시 갱신
   try { if (typeof _backupNpIns === 'function') _backupNpIns(); } catch(_){}
   renderNewProductKanban();
@@ -57395,7 +57421,23 @@ function saveNewProduct() {
   //   서버 쓰기가 400 으로 실패해도 성공으로 보였고, 새로고침하면 내용이 사라졌다(실제 발생).
   //   이제 실제 쓰기 여부를 확인하고, 실패하면 모달을 닫지 않는다 — 내용이 화면에 남아야
   //   다시 시도하거나 복사해 둘 수 있다.
-  showNotif('저장 중…', 'info');
+  /* v2.3.993: 이 저장은 **30초 넘게 걸린다**(컬렉션 샤드를 하나씩 쓴다). 그동안 화면에는
+     '저장 중…' 토스트 하나뿐이라 멈춘 것처럼 보였다. 버튼에 경과 초를 띄워 살아 있음을 보인다. */
+  showNotif('저장 중… 최대 1분 걸릴 수 있습니다', 'info');
+  const _npBtn = document.getElementById('np-save-btn');
+  const _npT0 = Date.now();
+  let _npTick = 0;
+  if (_npBtn) {
+    _npBtn.disabled = true; _npBtn.style.opacity = '.6'; _npBtn.style.cursor = 'progress';
+    _npTick = setInterval(() => {
+      _npBtn.textContent = '저장 중… ' + Math.round((Date.now() - _npT0) / 1000) + '초';
+    }, 1000);
+    _npBtn.textContent = '저장 중… 0초';
+  }
+  const _npDone = () => {
+    if (_npTick) clearInterval(_npTick);
+    if (_npBtn) { _npBtn.disabled = false; _npBtn.style.opacity = ''; _npBtn.style.cursor = ''; _npBtn.textContent = '저장'; }
+  };
   (async () => {
     let ok = true, err = '';
     try {
@@ -57403,10 +57445,13 @@ function saveNewProduct() {
       await saveDataNow();
       ok = (window._lastFsWriteOk !== false);
     } catch(e) { ok = false; err = (e && e.message) || String(e); console.error('신제품 저장 실패:', e); }
+    _npDone();
     if (ok) {
       closeModal('add-newproduct');
-      showNotif((_npEditId ? '수정되었습니다' : '신제품이 추가되었습니다')
-        + (_lsOk ? '' : ' (로컬 캐시는 용량 부족으로 건너뜀 — 서버 저장은 완료)'), 'success');
+      /* v2.3.993: 캐시를 못 썼어도 **서버 저장은 끝났다.** 경고처럼 읽히는 꼬리말을 떼고,
+         정말 알아야 할 때만(슬림도 실패) 조용한 한 줄로 남긴다. */
+      showNotif(_npEditId ? '수정되었습니다' : '신제품이 추가되었습니다', 'success');
+      if (!_lsOk) console.warn('[신제품] 로컬 캐시는 건너뜀 — 서버 저장은 완료됨');
     } else {
       showNotif('⚠️ 서버 저장에 실패했습니다 — 창을 닫지 마세요', 'error');
       alert('⚠️ 서버 저장에 실패했습니다.\n\n'
