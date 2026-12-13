@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.1007';
+const ERP_VERSION = 'v2.3.1008';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -62578,6 +62578,45 @@ function _staffLazySeed(d) {
 }
 window._staffLazySeed = _staffLazySeed;
 
+/* v2.3.1008 — 미러를 '뒤로' 돌리지 않는다.
+
+   실제 사고(2026-12-13 22:20): 직원용 productmap 이 **6월 26일 판**(제품 10개)으로
+   덮였다. 원본 shared/product_map 은 19개로 멀쩡했다. 낡은 사본을 메모리에 든
+   다른 세션이 미러를 돌린 것이다.
+   v2.3.1007 의 씨앗 가드는 이걸 못 막는다 — 6월 판에도 updatedAt 이 있어서다.
+
+   그래서 **직원용에 이미 있는 것보다 오래된 것은 밀지 않는다.** 이 저장소가
+   `_staffInboxInsights` 에서 이미 쓰는 방식과 같다(updatedAt 비교).
+   ⚠ 읽지 못하면 밀지 않는다 — '모르면 덮지 않는다'. 6시간 뒤 주기에 다시 시도한다.
+   같으면 민다(같은 내용 갱신은 잃을 게 없다). */
+async function _staffPayloadTs(docId) {
+  try {
+    if (!window._firestoreGetDoc) return -1;
+    const snap = await window._firestoreGetDoc(
+      window._firestoreDoc(window._firebaseDb, 'staff_data', docId));
+    if (!snap.exists()) return 0;                 // 아직 없다 — 밀어도 잃을 게 없다
+    const v = JSON.parse(snap.data().data || 'null');
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return 0;
+    return Number(v.updatedAt) || 0;
+  } catch (_) { return -1; }                      // 못 읽음
+}
+/* 밀어도 되는가 — 밀어도 되면 true. 호출부는 false 면 조용히 멈춘다(이유는 여기서 찍는다). */
+async function _staffNotStale(docId, d) {
+  const mine = Number(d && d.updatedAt) || 0;
+  const theirs = await _staffPayloadTs(docId);
+  if (theirs === -1) {
+    console.warn('👥 [직원용 미러] ' + docId + ': 기존 문서를 확인하지 못해 건너뜁니다 (모르면 덮지 않습니다)');
+    return false;
+  }
+  if (mine < theirs) {
+    console.warn('👥 [직원용 미러] ' + docId + ': 내 사본이 더 오래되어 건너뜁니다'
+      + ' (내 것 ' + new Date(mine).toLocaleString('ko-KR')
+      + ' < 직원용 ' + new Date(theirs).toLocaleString('ko-KR') + ')');
+    return false;
+  }
+  return true;
+}
+
 async function _staffMirrorProductMap() {
   try { if (_staffLazySeed(window._productMapData) && typeof _pmLoad === 'function') await _pmLoad(); } catch (_) {}
   const d = window._productMapData;
@@ -62589,6 +62628,7 @@ async function _staffMirrorProductMap() {
     console.warn('👥 [직원용 미러] productmap: 아직 불러오지 못해 건너뜁니다 (기본값으로 덮지 않습니다)');
     return 0;
   }
+  if (!(await _staffNotStale('productmap', d))) return 0;   // v2.3.1008: 뒤로 돌리지 않는다
   return _staffPush('productmap', await _staffProductMapPayload(d));
 }
 
@@ -62605,6 +62645,7 @@ async function _staffMirrorFpTimeline() {
     console.warn('👥 [직원용 미러] fptimeline: 아직 불러오지 못해 건너뜁니다 (기본값으로 덮지 않습니다)');
     return 0;
   }
+  if (!(await _staffNotStale('fptimeline', d))) return 0;   // v2.3.1008: 뒤로 돌리지 않는다
   return _staffPush('fptimeline', { updatedAt: d.updatedAt || 0, milestones: d.milestones });
 }
 window._staffMirrorInsights = _staffMirrorInsights;
