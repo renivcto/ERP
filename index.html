@@ -1255,9 +1255,9 @@ try{
     <div class="nav-item" onclick="clickNavItem('insight','insight-sub-nav')" id="nav-insight"><span class="ico">🌱</span>신제품 개발</div>
     <div class="nav-sub" id="insight-sub-nav">
       <!-- v2.3.610: 프로젝트(구 '신제품 개발' 탭) 메뉴 추가 -->
+      <div class="nav-item nav-item-sub" onclick="go('insight');setInsightTopTab('portfolio')"><span class="ico">📦</span>제품 포트폴리오</div>
       <div class="nav-item nav-item-sub" onclick="go('insight');setInsightTopTab('newprod')"><span class="ico">🌱</span>프로젝트</div>
       <div class="nav-item nav-item-sub" onclick="go('insight');setInsightTopTab('timeline')"><span class="ico">📅</span>타임라인</div>
-      <div class="nav-item nav-item-sub" onclick="go('insight');setInsightTopTab('portfolio')"><span class="ico">📦</span>제품 포트폴리오</div>
       <div class="nav-item nav-item-sub" onclick="go('insight');setInsightTopTab('board')"><span class="ico">💡</span>인사이트 보드</div>
     </div>
   </div>
@@ -2854,9 +2854,9 @@ try{
     <div class="page" id="page-insight">
       <!-- Top Tabs -->
       <div id="insight-top-tabs" style="display:flex;gap:2px;margin-bottom:0;border-bottom:2px solid var(--gray-200)">
-        <button id="ins-top-tab-newprod" onclick="setInsightTopTab('newprod')" class="ins-top-tab" style="padding:8px 16px;border:1px solid #0f172a;background:#0f172a;font-size:13px;font-weight:700;cursor:pointer;color:#fff;border-radius:7px;line-height:1.2;transition:all .12s">🌱 프로젝트</button>
+        <button id="ins-top-tab-portfolio" onclick="setInsightTopTab('portfolio')" class="ins-top-tab" style="padding:8px 16px;border:1px solid #0f172a;background:#0f172a;font-size:13px;font-weight:700;cursor:pointer;color:#fff;border-radius:7px;line-height:1.2;transition:all .12s">📦 제품 포트폴리오</button>
+        <button id="ins-top-tab-newprod" onclick="setInsightTopTab('newprod')" class="ins-top-tab" style="padding:8px 16px;border:1px solid #e2e8f0;background:#f1f5f9;font-size:13px;font-weight:600;cursor:pointer;color:#475569;border-radius:7px;line-height:1.2;transition:all .12s">🌱 프로젝트</button>
         <button id="ins-top-tab-timeline" onclick="setInsightTopTab('timeline')" class="ins-top-tab" style="padding:8px 16px;border:1px solid #e2e8f0;background:#f1f5f9;font-size:13px;font-weight:600;cursor:pointer;color:#475569;border-radius:7px;line-height:1.2;transition:all .12s">📅 타임라인</button>
-        <button id="ins-top-tab-portfolio" onclick="setInsightTopTab('portfolio')" class="ins-top-tab" style="padding:8px 16px;border:1px solid #e2e8f0;background:#f1f5f9;font-size:13px;font-weight:600;cursor:pointer;color:#475569;border-radius:7px;line-height:1.2;transition:all .12s">📦 제품 포트폴리오</button>
         <button id="ins-top-tab-board" onclick="setInsightTopTab('board')" class="ins-top-tab" style="padding:8px 16px;border:1px solid #e2e8f0;background:#f1f5f9;font-size:13px;font-weight:600;cursor:pointer;color:#475569;border-radius:7px;line-height:1.2;transition:all .12s">💡 인사이트 보드</button>
       </div>
       <!-- Sub: 인사이트 보드 -->
@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.1005';
+const ERP_VERSION = 'v2.3.1006';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -13112,7 +13112,9 @@ function go(page) {
       _sitesTopTab = 'accounts';
       if (typeof renderAccountsPage === 'function') renderAccountsPage();
     },
-    insight: () => { if (typeof setInsightTopTab === 'function') setInsightTopTab('newprod'); else if (typeof renderInsightPage === 'function') renderInsightPage(); },
+    // v2.3.1006: 기본 탭을 '제품 포트폴리오' 로 (메뉴 첫 번째와 맞춘다)
+    //   ⚠ 신제품 카드 딥링크(openNewProductById 등)가 쓰는 setInsightTopTab('newprod') 는 그대로 둔다.
+    insight: () => { if (typeof setInsightTopTab === 'function') setInsightTopTab('portfolio'); else if (typeof renderInsightPage === 'function') renderInsightPage(); },
     users: () => renderUserTableFirestore(),
     qc: renderQCTable,
     cost: renderCostPage,
@@ -55212,10 +55214,43 @@ function _pmFmtTime(ts) {
 }
 
 // ── 저장 (localStorage 동기 + Firestore 백그라운드) ──
+/* v2.3.1006 — 로드되기 전의 '기본값' 으로 실제 포트폴리오를 덮지 않는다.
+   포트폴리오는 지연 로드라, 새로고침 직후엔 메모리가 씨앗 데이터(제품 0개)다.
+   그 상태에서 저장이 돌면 제품 19개가 0개로 날아간다. 이 저장소에서 같은 종류
+   (빈 배열이 멀쩡한 문서를 덮음)로 세 번 사고가 났다 — 관문 한 곳에서 막는다.
+   ⚠ '사람이 전부 지운 것' 과 구분해야 한다 → updatedAt 이 있으면 로드된 것으로 본다.
+      기본값은 updatedAt 이 없다. 그래서 의도적으로 비우는 일은 막지 않는다. */
+function _pmLooksUnloaded() {
+  try {
+    var d = window._productMapData;
+    if (!d) return true;
+    if (Array.isArray(d.products) && d.products.length > 0) return false;
+    if (d.updatedAt) return false;
+    return true;
+  } catch (_) { return true; }
+}
+function _pmStoredCount() {
+  try {
+    var raw = localStorage.getItem('reniv_shared_product_map');
+    if (!raw) return 0;
+    var o = JSON.parse(raw);
+    return (o && Array.isArray(o.products)) ? o.products.length : 0;
+  } catch (_) { return 0; }
+}
+
 function _pmSave(opts) {
   opts = opts || {};
   try {
     _ensureProductMap();
+    // v2.3.1006: 모르면 덮지 않는다 — 아직 안 불러왔는데 저장된 것이 있으면 멈춘다
+    if (_pmLooksUnloaded()) {
+      var _have = _pmStoredCount();
+      if (_have > 0) {
+        console.warn('🗺️ productMap 이 아직 로드되지 않아 저장을 건너뜁니다 (기존 ' + _have + '개 보호)');
+        try { if (!opts.silent) showNotif('포트폴리오를 불러오는 중입니다. 잠시 후 다시 시도해 주세요', 'warning'); } catch (_) {}
+        return;
+      }
+    }
     if (!opts.noTouch) window._productMapData.updatedAt = Date.now();
     const json = JSON.stringify(window._productMapData);
     // 1) localStorage 동기 백업 (최우선)
