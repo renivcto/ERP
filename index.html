@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.1004';
+const ERP_VERSION = 'v2.3.1005';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -55476,7 +55476,15 @@ function _pmSchedOpen(pid) {
   var p = d.products.find(function(x){ return x.id === pid; });
   if (!p) { showNotif('제품을 찾을 수 없습니다', 'warning'); return; }
   var np = _pmSchedLinkedNp(p);
-  if (np) { openNewProductById(np.id); return; }
+  if (np) {
+    // v2.3.1005: 신제품 '카드' 만 연다 — 프로젝트 페이지로 넘어가지 않는다.
+    //   openNewProductById() 는 go('insight') + setInsightTopTab('newprod') 로
+    //   탭을 먼저 바꾼 뒤 모달을 연다. 보던 포트폴리오 화면이 사라진다.
+    //   모달 마크업(#np-name 5307줄)과 칸반(#np-kanban 2888줄)은 둘 다 정적 HTML 이라
+    //   탭을 안 바꿔도 모달이 뜨고, 저장 후 renderNewProductKanban() 도 정상 동작한다.
+    if (typeof openNewProductModal === 'function') { openNewProductModal(np.id); return; }
+    openNewProductById(np.id); return;                 // 혹시 없으면 종전 길로
+  }
   // 연동이 없거나 끊겼으면 아무 일도 안 일어나게 두지 않는다 — 제품 상세를 연다
   if (p.linkedNewProductId) showNotif('연동된 신제품 카드를 찾지 못해 제품 상세를 엽니다', 'warning');
   openPmDetail(pid);
