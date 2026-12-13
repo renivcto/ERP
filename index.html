@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.1000';
+const ERP_VERSION = 'v2.3.1001';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -55408,18 +55408,30 @@ function _pmProductCard(p) {
     ? '<div style="font-size:10.5px;color:#64748b;margin-top:3px">' + _esc(String(p.capacity)) + '</div>'
     : '';
   const _channelLabel = '<span style="font-size:10.5px;font-weight:800;color:' + col + ';letter-spacing:-.2px">' + _esc(p.channel||'-') + '</span>';
+  // v2.3.1001: 출시 순서·출시 월. 라벨은 마우스를 올렸을 때만 뜬다(title) — 칸마다 반복해 적지 않는다.
+  //   값이 없으면 칸 자체를 그리지 않는다(아직 안 정한 제품이 대부분이다).
+  const _lsNum = Number(p.launchSeq), _lmNum = Number(p.launchMonth);
+  const _seqChip = (_lsNum > 0)
+    ? '<span title="출시 순서" style="font-size:10px;font-weight:800;color:#0f172a;background:#e2e8f0;border-radius:999px;padding:1px 8px;line-height:1.4;cursor:help">' + _esc(String(_lsNum)) + '</span>'
+    : '';
+  const _monChip = (_lmNum >= 1 && _lmNum <= 12)
+    ? '<span title="출시 월" style="font-size:10px;font-weight:800;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:5px;padding:1px 6px;line-height:1.4;cursor:help">' + _esc(String(_lmNum)) + '월</span>'
+    : '';
   // v2.3.74: 채널/상태 우하단으로 세로 배치 — 채널 컬러 글씨 + 상태 배지
   return '<div draggable="true" ondragstart="_pmDragStart(event,\'' + p.id + '\')" ondragend="_pmDragEnd(event)" onclick="openPmDetail(\'' + p.id + '\')" class="pm-card" '
     + 'style="position:relative;display:flex;gap:8px;padding:8px;background:' + cardBg + ';border:1.5px solid ' + cardBd + ';border-radius:10px;cursor:pointer;box-shadow:0 1px 3px rgba(15,23,42,.05)">'
     + photo
     + '<div style="flex:1;min-width:0">'
-    + '<div style="font-size:12.5px;font-weight:800;color:#0f172a;white-space:normal;word-break:keep-all;overflow-wrap:anywhere;line-height:1.32;padding-right:52px">' + _esc(p.name||'(이름 없음)') + '</div>'
+    + '<div style="font-size:12.5px;font-weight:800;color:#0f172a;white-space:normal;word-break:keep-all;overflow-wrap:anywhere;line-height:1.32">' + _esc(p.name||'(이름 없음)') + '</div>'
     + _capacityLine
-    + '<div style="display:flex;align-items:center;gap:6px;margin-top:2px;padding-right:60px"><span style="font-size:12px;font-weight:800;color:#0f172a">' + _pmFmtPrice(p.price) + '</span>'
+    + '<div style="display:flex;align-items:center;gap:6px;margin-top:2px"><span style="font-size:12px;font-weight:800;color:#0f172a">' + _pmFmtPrice(p.price) + '</span>'
     + (cmtCnt ? '<span style="display:inline-flex;align-items:center;gap:3px;font-size:11.5px;font-weight:800;color:#db2777"><svg width="14" height="14" viewBox="0 0 24 24" style="flex:0 0 auto"><path fill="#ec4899" d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/><circle cx="7.6" cy="9.6" r="1.7" fill="#fff"/><circle cx="12" cy="9.6" r="1.7" fill="#fff"/><circle cx="16.4" cy="9.6" r="1.7" fill="#fff"/></svg>' + cmtCnt + '</span>' : '')
     + '</div></div>'
     // v2.3.74: 우하단 채널(위) + 상태 배지(아래) 세로 배치
-    + '<div style="position:absolute;bottom:6px;right:6px;display:flex;flex-direction:column;align-items:center;gap:3px">'
+    // v2.3.1001: 절대배치 → 흐름 배치. 칸이 넷으로 늘어 절대배치로는 제품명 위로 올라탄다.
+    //   흐름에 두면 배지가 제 폭·높이를 차지해 카드가 알아서 커지고, 겹칠 수가 없다.
+    + '<div style="display:flex;flex-direction:column;align-items:flex-end;justify-content:flex-end;gap:3px;flex:0 0 auto">'
+    + _seqChip + _monChip
     + _channelLabel
     + '<span style="font-size:9px;font-weight:800;color:' + st.color + ';background:' + st.bg + ';padding:2px 6px;border-radius:5px;line-height:1">' + st.label + '</span>'
     + '</div>'
@@ -55545,6 +55557,15 @@ function openPmProductModal(pid, rowIdx, colIdx) {
       + '<input type="hidden" id="pm-f-priceMode" value="' + _priceMode + '">'
     + '</div>'
     + '<div style="flex:1"><label style="' + lbl + '">용량</label><input id="pm-f-capacity" type="text" style="' + inp + '" placeholder="예: 30ml" value="' + (p&&p.capacity?escapeHtml(p.capacity):'') + '"></div>'
+    + '</div>';
+  // v2.3.1001: 출시 계획 — 순서(번호)와 월. 둘 다 선택 사항이다.
+  var _lSeqV = (p && Number(p.launchSeq) > 0) ? Number(p.launchSeq) : '';
+  var _lMonV = (p && Number(p.launchMonth) >= 1 && Number(p.launchMonth) <= 12) ? String(Number(p.launchMonth)) : '';
+  var _monOpt = '<option value="">— 미정 —</option>';
+  for (var _mi = 1; _mi <= 12; _mi++) _monOpt += '<option value="' + _mi + '"' + (String(_mi) === _lMonV ? ' selected' : '') + '>' + _mi + '월</option>';
+  h += '<div style="display:flex;gap:8px;margin-bottom:12px">'
+    + '<div style="flex:1"><label style="' + lbl + '">출시 순서</label><input id="pm-f-launchSeq" type="number" min="1" max="99" style="' + inp + '" placeholder="예: 1" value="' + _lSeqV + '"></div>'
+    + '<div style="flex:1"><label style="' + lbl + '">출시 월</label><select id="pm-f-launchMonth" style="' + inp + '">' + _monOpt + '</select></div>'
     + '</div>';
   h += '<div style="margin-bottom:12px"><label style="' + lbl + '">제품 기능</label><textarea id="pm-f-func" rows="2" style="' + inp + '" placeholder="제품의 핵심 기능">' + (p?_esc(p.func||''):'') + '</textarea></div>';
   h += '<div style="display:flex;gap:8px;margin-bottom:12px">'
@@ -55772,6 +55793,11 @@ function savePmProduct() {
     p.price = Number(get('pm-f-price')) || 0;
   }
   p.capacity = (get('pm-f-capacity')||'').trim(); // v2.3.63
+  // v2.3.1001: 비우면 '' 로 저장해 카드에서 칸이 사라지게 한다(0 이나 NaN 을 남기지 않는다)
+  var _lsIn = Number(get('pm-f-launchSeq'));
+  p.launchSeq = (_lsIn > 0) ? _lsIn : '';
+  var _lmIn = Number(get('pm-f-launchMonth'));
+  p.launchMonth = (_lmIn >= 1 && _lmIn <= 12) ? _lmIn : '';
   p.func = (get('pm-f-func')||'').trim();
   p.mainIng = (get('pm-f-mainIng')||'').trim();
   p.subIng = (get('pm-f-subIng')||'').trim();
