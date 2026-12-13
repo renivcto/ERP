@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.998';
+const ERP_VERSION = 'v2.3.999';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -55336,7 +55336,7 @@ function renderProductMap() {
     + '<button onclick="openPmChannelModal()" style="padding:7px 14px;background:#fff;color:#475569;border:1px solid #cbd5e1;border-radius:7px;font-size:12.5px;font-weight:600;cursor:pointer">🎨 유통 채널</button>'
     + '<button onclick="openPmProductModal()" style="padding:7px 18px;background:#0f172a;color:#fff;border:1px solid #0f172a;border-radius:7px;font-size:12.5px;font-weight:700;cursor:pointer">＋ 제품 추가</button>'
     + '</div></div>';
-  h += '<div style="font-size:11px;color:#94a3b8;margin-bottom:8px">💡 카드를 드래그해 다른 칸으로 이동 · 빈 칸에 마우스를 올리면 제품 추가 · 행/열 제목에 마우스를 올리면 편집</div>';
+  h += '<div style="font-size:11px;color:#94a3b8;margin-bottom:8px">💡 카드를 드래그해 다른 칸으로 이동 · 빈 칸에 마우스를 올리면 제품 추가 · 행 제목에 마우스를 올리면 ▲▼ 로 순서 바꾸기·편집</div>';
   h += '<div style="overflow:auto;max-height:calc(100vh - 270px);border:1px solid #e2e8f0;border-radius:12px;background:#fff">';
   h += '<div style="display:grid;grid-template-columns:160px repeat(' + cols + ',minmax(210px,1fr)) 52px;align-items:stretch">';
   // 헤더 행
@@ -55357,6 +55357,9 @@ function renderProductMap() {
     h += '<div class="pm-rowhead" style="position:sticky;left:0;z-index:3;padding:10px 12px;background:#fff7ed;border-bottom:1px solid #eef2f6;border-right:1px solid #e5e7eb;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:5px;box-shadow:1px 0 2px rgba(0,0,0,.04)">'
       + '<div style="font-size:12.5px;font-weight:800;color:#0f172a">' + _esc(pt) + '</div>'
       + '<div class="pm-rowhead-actions" style="display:none;gap:3px">'
+      // v2.3.999: 행 순서 바꾸기. 맨 위/맨 아래에서는 갈 수 없는 쪽 버튼을 그리지 않는다.
+      + (ri > 0 ? '<button class="pm-mini-btn" onclick="pmMoveRow(' + ri + ',-1)" title="위로 옮기기">▲</button>' : '')
+      + (ri < d.productTypes.length - 1 ? '<button class="pm-mini-btn" onclick="pmMoveRow(' + ri + ',1)" title="아래로 옮기기">▼</button>' : '')
       + '<button class="pm-mini-btn" onclick="pmRenameRow(' + ri + ')">✏️</button>'
       + '<button class="pm-mini-btn" onclick="pmDeleteRow(' + ri + ')">🗑</button>'
       + '</div></div>';
@@ -56186,6 +56189,24 @@ function pmAddRow() {
   _pmSave();
   renderProductMap();
 }
+/* v2.3.999 — 제품 타입(행) 순서 바꾸기.
+   제품은 productType '이름' 으로 행에 붙으므로 순서만 바꾸면 되고,
+   products 는 손대지 않는다(이름이 그대로라 연결이 끊기지 않는다).
+   ⚠ 드래그가 아니라 버튼인 이유: NEXUS 앱이 ERP 를 아이프레임으로 띄우는데
+     터치에서는 HTML5 드래그가 동작하지 않는다. 카드 드래그와 섞일 일도 없다. */
+function pmMoveRow(idx, dir) {
+  const d = _ensureProductMap();
+  const a = d.productTypes;
+  if (!Array.isArray(a)) return;
+  const from = Number(idx), to = Number(idx) + Number(dir);
+  if (!(from >= 0 && from < a.length)) return;
+  if (!(to >= 0 && to < a.length)) return;      // 맨 위에서 ▲, 맨 아래에서 ▼ — 아무 일도 안 한다
+  const t = a[from]; a[from] = a[to]; a[to] = t;
+  _pmSave();
+  renderProductMap();
+  try { showNotif('"' + a[to] + '" 행을 ' + (dir < 0 ? '위로' : '아래로') + ' 옮겼습니다', 'success'); } catch(_) {}
+}
+
 function pmRenameRow(idx) {
   const d = _ensureProductMap();
   const old = d.productTypes[idx];
