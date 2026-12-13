@@ -6471,7 +6471,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.1003';
+const ERP_VERSION = 'v2.3.1004';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -55376,6 +55376,7 @@ function renderProductMap() {
   });
   h += '</div></div>';
   h += '<div style="margin-top:8px"><button onclick="pmAddRow()" style="padding:8px 16px;background:#eef2ff;color:#4338ca;border:1px dashed #c7d2fe;border-radius:8px;font-size:12.5px;font-weight:700;cursor:pointer">＋ 제품 타입(행) 추가</button></div>';
+  h += _pmScheduleHtml(d);   // v2.3.1004: 표 아래 출시 일정
   host.innerHTML = h;
 }
 
@@ -55409,6 +55410,117 @@ function _pmSeqColor(n) {
   if (!(i >= 0)) i = 0;                                   // NaN 방어
   if (i >= _PM_SEQ_COLORS.length) i = _PM_SEQ_COLORS.length - 1;
   return _PM_SEQ_COLORS[i];
+}
+
+/* ── v2.3.1004 신제품 출시 일정 (포트폴리오 표 아래) ──────────────────
+   행 = 출시 순서대로 한 제품씩 · 열 = 출시 월. 칸을 누르면 연동된
+   신제품 프로젝트 카드가 열린다(연동이 없으면 포트폴리오 상세).
+   ⚠ 월을 안 적은 제품은 맨 끝 '미정' 열에 모은다 — 빼지 않는다.
+      빼면 번호만 매겨 두고 월을 안 넣은 제품이 표에서 조용히 사라진다.
+   ⚠ 열은 '쓰이는 달' 만 만든다. 1~12월을 늘 그리면 대부분 빈 칸이라
+      가로로 길어지기만 한다(사용자 요청: 간단하게). */
+function _pmScheduleModel(d) {
+  var list = (d && Array.isArray(d.products)) ? d.products : [];
+  var rows = list.filter(function(p){
+    if (!p) return false;
+    var m = Number(p.launchMonth);
+    return Number(p.launchSeq) > 0 || (m >= 1 && m <= 12);
+  }).slice();
+  rows.sort(function(a, b){
+    var sa = Number(a.launchSeq) > 0 ? Number(a.launchSeq) : 9999;
+    var sb = Number(b.launchSeq) > 0 ? Number(b.launchSeq) : 9999;
+    if (sa !== sb) return sa - sb;                       // 1) 출시 순서
+    var ma = Number(a.launchMonth) || 99, mb = Number(b.launchMonth) || 99;
+    if (ma !== mb) return ma - mb;                       // 2) 번호가 같거나 없으면 월
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  });
+  var seen = {}, hasNone = false;
+  rows.forEach(function(p){
+    var m = Number(p.launchMonth);
+    if (m >= 1 && m <= 12) seen[m] = true; else hasNone = true;
+  });
+  var months = Object.keys(seen).map(Number).sort(function(a, b){ return a - b; });
+  return { rows: rows, months: months, hasNone: hasNone };
+}
+
+function _pmSchedLinkedNp(p) {
+  if (!p || p.linkedNewProductId == null || p.linkedNewProductId === '') return null;
+  try {
+    if (typeof DB === 'undefined' || !DB || !Array.isArray(DB.newProducts)) return null;
+    return DB.newProducts.find(function(x){ return x && String(x.id) === String(p.linkedNewProductId); }) || null;
+  } catch (_) { return null; }   // DB 는 window 에 없다 — TDZ 대비 try
+}
+
+function _pmSchedCardHtml(p) {
+  var ch = _pmFindChannel(p.channel);
+  var col = ch ? ch.color : '#cbd5e1';
+  var st = _PM_STATUS[p.status] || _PM_STATUS.dev;
+  var np = _pmSchedLinkedNp(p);
+  var thumb = p.photo
+    ? '<img src="' + escapeHtml(p.photo) + '" style="width:26px;height:26px;border-radius:5px;object-fit:cover;flex:0 0 auto;background:#f1f5f9">'
+    : '<div style="width:26px;height:26px;border-radius:5px;background:#eef2f6;display:flex;align-items:center;justify-content:center;font-size:13px;flex:0 0 auto">🧴</div>';
+  return '<div onclick="_pmSchedOpen(\'' + p.id + '\')" title="' + (np ? '신제품 프로젝트 카드 열기' : '제품 상세 열기')
+      + '" style="display:flex;align-items:center;gap:6px;padding:5px 7px;background:' + _pmTint(col, 0.08)
+      + ';border:1.5px solid ' + _pmTint(col, 0.5) + ';border-radius:8px;cursor:pointer">'
+    + thumb
+    + '<div style="flex:1;min-width:0">'
+    + '<div style="font-size:11.5px;font-weight:800;color:#0f172a;line-height:1.25;word-break:keep-all;overflow-wrap:anywhere">' + _esc(p.name || '(이름 없음)') + '</div>'
+    + '<div style="display:flex;align-items:center;gap:4px;margin-top:2px">'
+    + '<span style="font-size:9px;font-weight:800;color:' + st.color + ';background:' + st.bg + ';padding:1px 5px;border-radius:4px;line-height:1.3">' + st.label + '</span>'
+    + (np ? '<span title="신제품 프로젝트와 연동됨" style="font-size:9.5px">🌱</span>' : '')
+    + '</div></div></div>';
+}
+
+function _pmSchedOpen(pid) {
+  var d = _ensureProductMap();
+  var p = d.products.find(function(x){ return x.id === pid; });
+  if (!p) { showNotif('제품을 찾을 수 없습니다', 'warning'); return; }
+  var np = _pmSchedLinkedNp(p);
+  if (np) { openNewProductById(np.id); return; }
+  // 연동이 없거나 끊겼으면 아무 일도 안 일어나게 두지 않는다 — 제품 상세를 연다
+  if (p.linkedNewProductId) showNotif('연동된 신제품 카드를 찾지 못해 제품 상세를 엽니다', 'warning');
+  openPmDetail(pid);
+}
+window._pmSchedOpen = _pmSchedOpen;
+
+function _pmScheduleHtml(d) {
+  var m = _pmScheduleModel(d);
+  var h = '<div style="margin-top:24px">';
+  h += '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">'
+    + '<span style="font-size:14px;font-weight:800;color:#0f172a">📅 신제품 출시 일정</span>'
+    + '<span style="font-size:11.5px;color:#94a3b8">' + m.rows.length + '개 · 출시 순서대로</span></div>';
+  if (!m.rows.length) {
+    return h + '<div style="border:1px dashed #cbd5e1;border-radius:10px;padding:20px;text-align:center;font-size:12px;color:#94a3b8">'
+      + '제품의 <b>출시 순서</b>나 <b>출시 월</b>을 넣으면 여기에 일정이 그려집니다.</div></div>';
+  }
+  h += '<div style="font-size:11px;color:#94a3b8;margin-bottom:8px">💡 칸을 누르면 연동된 신제품 프로젝트 카드가 열립니다 · 🌱 표시가 연동된 제품</div>';
+  var cols = m.months.length + (m.hasNone ? 1 : 0);
+  h += '<div style="overflow:auto;max-height:440px;border:1px solid #e2e8f0;border-radius:12px;background:#fff">';
+  h += '<div style="display:grid;grid-template-columns:54px repeat(' + cols + ',minmax(150px,1fr));align-items:stretch">';
+  h += '<div style="position:sticky;top:0;left:0;z-index:8;background:#faf5ff;border-bottom:2px solid #e5e7eb;border-right:1px solid #e5e7eb;padding:9px 6px;font-size:10px;font-weight:800;color:#475569;display:flex;align-items:center;justify-content:center">순서</div>';
+  m.months.forEach(function(mo){
+    h += '<div style="position:sticky;top:0;z-index:5;background:#faf5ff;border-bottom:2px solid #e5e7eb;border-right:1px solid #eef2f6;padding:9px 8px;text-align:center;font-size:12.5px;font-weight:800;color:#0f172a">' + mo + '월</div>';
+  });
+  if (m.hasNone) {
+    h += '<div style="position:sticky;top:0;z-index:5;background:#f8fafc;border-bottom:2px solid #e5e7eb;padding:9px 8px;text-align:center;font-size:12.5px;font-weight:800;color:#94a3b8">미정</div>';
+  }
+  m.rows.forEach(function(p){
+    var seq = Number(p.launchSeq);
+    var badge = (seq > 0)
+      ? '<span style="font-size:12px;font-weight:800;color:#fff;background:' + _pmSeqColor(seq) + ';border-radius:999px;min-width:22px;padding:2px 6px;text-align:center;line-height:1.25">' + seq + '</span>'
+      : '<span title="출시 순서 없음" style="font-size:12px;color:#cbd5e1">–</span>';
+    h += '<div style="position:sticky;left:0;z-index:3;background:#fff7ed;border-bottom:1px solid #eef2f6;border-right:1px solid #e5e7eb;display:flex;align-items:center;justify-content:center;padding:6px 4px;box-shadow:1px 0 2px rgba(0,0,0,.04)">' + badge + '</div>';
+    var mine = Number(p.launchMonth);
+    m.months.forEach(function(mo){
+      h += '<div style="border-bottom:1px solid #f1f5f9;border-right:1px solid #f1f5f9;padding:5px;min-height:46px">'
+        + (mine === mo ? _pmSchedCardHtml(p) : '') + '</div>';
+    });
+    if (m.hasNone) {
+      h += '<div style="border-bottom:1px solid #f1f5f9;padding:5px;min-height:46px;background:#fcfdfe">'
+        + (!(mine >= 1 && mine <= 12) ? _pmSchedCardHtml(p) : '') + '</div>';
+    }
+  });
+  return h + '</div></div></div>';
 }
 
 function _pmProductCard(p) {
