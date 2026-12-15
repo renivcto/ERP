@@ -1525,6 +1525,148 @@ function _igMediaPaint() {
   if (r) r.innerHTML = _igReviewHtml(_igPlanById(_igEditingId()));
 }
 
+/* ──────────────────────────────────────────────────────────────────
+   🔍 시안 라이트박스 (v2.3.1013)
+   썸네일을 누르면 새 탭으로 나가지 말고 **팝업으로 크게** 본다. 영상도 바로 돈다.
+   - 기획안 창(z-index 99985)·요청 창(100000) 위에 떠야 하므로 100010.
+   - 같은 `data-iglb` 묶음끼리 ← → 로 넘긴다. 리스너는 **문서에 하나**라
+     나중에 그려지는 팝업·검수 화면에도 그대로 먹는다(첨부 dropzone 과 같은 방식).
+   - ⚠ Ctrl/⌘·가운데 클릭은 가로채지 않는다 — 원본을 새 탭으로 여는 길을 뺏지 않는다.
+     `href` 도 그대로 남겨 둬서 JS 가 죽어도 종전처럼 열린다.
+   - ⚠ 썸네일을 그리는 곳이 셋이다(시안 목록·2차 검수·참고 파일). 묶음 이름을
+     **렌더마다 새로** 뽑아 서로 섞이지 않게 한다 — 같은 시안이 두 화면에 동시에
+     떠 있어서, 이름이 같으면 6장이 12장으로 보인다.
+   ────────────────────────────────────────────────────────────────── */
+function _igLbGroup(prefix) {
+  window._IG_LB_SEQ = (window._IG_LB_SEQ || 0) + 1;
+  return prefix + '-' + window._IG_LB_SEQ;
+}
+
+/* 썸네일 <a> 에 붙일 속성. m 은 {url, kind, name} 모양이면 된다(시안·참고 공용). */
+function _igLbAttr(group, m) {
+  return ' href="' + _igEsc(m.url) + '"'
+    + ' data-iglb="' + _igEsc(group) + '"'
+    + ' data-iglb-kind="' + (m.kind === 'video' ? 'video' : 'image') + '"'
+    + ' data-iglb-name="' + _igEsc(m.name || '') + '"'
+    + ' target="_blank" rel="noopener noreferrer"';
+}
+
+function _igLbEl() {
+  let el = document.getElementById('ig-lightbox');
+  if (el) return el;
+  el = document.createElement('div');
+  el.id = 'ig-lightbox';
+  el.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,.9);z-index:100010;'
+    + 'display:none;align-items:center;justify-content:center;padding:26px 60px';
+  /* v2.3.991 과 같은 함정: 누른 곳과 뗀 곳이 다르면 click 이 공통 조상에서 쏜다.
+     캡션을 드래그해 고르다 배경까지 끌면 닫혀 버린다 → **누를 때도 배경이었을 때만** 닫는다. */
+  let _down = false;
+  el.addEventListener('mousedown', function (e) { _down = (e.target === el); });
+  el.addEventListener('click', function (e) { if (e.target === el && _down) _igLbClose(); });
+  document.body.appendChild(el);
+  return el;
+}
+
+function _igLbPaint() {
+  const S = window._IG_LB || { list: [], i: 0 };
+  const m = S.list[S.i];
+  if (!m) { _igLbClose(); return; }
+  const el = _igLbEl();
+  const many = S.list.length > 1;
+  const nav = function (d, ch, side) {
+    return '<button type="button" onclick="event.stopPropagation();_igLbStep(' + d + ')"'
+      + ' aria-label="' + (d < 0 ? '이전 시안' : '다음 시안') + '"'
+      + ' style="position:absolute;' + side + ':12px;top:50%;transform:translateY(-50%);width:44px;height:44px;'
+      + 'border-radius:50%;border:none;background:rgba(255,255,255,.15);color:#fff;font-size:23px;'
+      + 'line-height:1;cursor:pointer">' + ch + '</button>';
+  };
+  /* 영상은 바로 돈다. muted 라야 브라우저가 자동재생을 막지 않는다 —
+     시안 영상은 규격상 무음이라 잃는 게 없고, 소리가 있는 참고 파일은 컨트롤로 켠다. */
+  const big = 'max-width:100%;max-height:calc(100vh - 150px);border-radius:10px;display:block;margin:0 auto';
+  const body = m.kind === 'video'
+    ? '<video src="' + _igEsc(m.url) + '" controls autoplay muted loop playsinline style="' + big + ';background:#000"></video>'
+    : '<img src="' + _igEsc(m.url) + '" alt="' + _igEsc(m.name) + '" style="' + big + '">';
+  el.innerHTML = '<div onclick="event.stopPropagation()" style="max-width:min(96vw,1120px);width:100%">'
+      + body
+      + '<div style="margin-top:11px;color:#e2e8f0;font-size:12px;display:flex;gap:13px;'
+        + 'align-items:center;justify-content:center;flex-wrap:wrap">'
+        + '<span style="font-weight:700">' + (m.kind === 'video' ? '🎬 ' : '') + _igEsc(m.name || '') + '</span>'
+        + (many ? ('<span style="color:#94a3b8">' + (S.i + 1) + ' / ' + S.list.length + '</span>') : '')
+        + '<a href="' + _igEsc(m.url) + '" target="_blank" rel="noopener noreferrer"'
+          + ' style="color:#93c5fd;text-decoration:none">원본 열기 ↗</a>'
+      + '</div>'
+    + '</div>'
+    + (many ? (nav(-1, '‹', 'left') + nav(1, '›', 'right')) : '')
+    + '<button type="button" onclick="_igLbClose()" aria-label="닫기"'
+      + ' style="position:absolute;top:15px;right:17px;width:36px;height:36px;border-radius:50%;border:none;'
+      + 'background:rgba(255,255,255,.17);color:#fff;font-size:17px;cursor:pointer">✕</button>'
+    + (many ? ('<div style="position:absolute;bottom:13px;left:0;right:0;text-align:center;'
+      + 'color:#64748b;font-size:10.5px">← → 로 넘기기 · Esc 로 닫기</div>') : '');
+  el.style.display = 'flex';
+}
+
+function _igLbStep(d) {
+  const S = window._IG_LB;
+  if (!S || !S.list.length) return;
+  S.i = (S.i + d + S.list.length) % S.list.length;
+  _igLbPaint();
+}
+
+function _igLbClose() {
+  const el = document.getElementById('ig-lightbox');
+  if (!el) return;
+  /* ⚠ 숨기기만 하면 영상이 뒤에서 계속 돌고 내려받는다. 세우고 비운다. */
+  const v = el.querySelector('video');
+  if (v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (_) {} }
+  el.style.display = 'none';
+  el.innerHTML = '';
+  window._IG_LB = { list: [], i: 0 };
+}
+
+/* 같은 묶음의 썸네일을 **화면에 그려진 순서 그대로** 모은다. 지우고 다시 그려도
+   DOM 을 다시 읽으므로 묵은 목록이 남지 않는다(전역 레지스트리를 두지 않는 이유). */
+function _igLbCollect(group) {
+  return Array.prototype.slice.call(document.querySelectorAll('[data-iglb="' + group + '"]'))
+    .map(function (a) {
+      return {
+        url: a.getAttribute('href') || '',
+        kind: a.getAttribute('data-iglb-kind') || 'image',
+        name: a.getAttribute('data-iglb-name') || ''
+      };
+    })
+    .filter(function (x) { return !!x.url; });
+}
+
+function _igLbOpen(group, idx) {
+  const list = _igLbCollect(group);
+  if (!list.length) return;
+  const i = Math.max(0, Math.min(Number(idx) || 0, list.length - 1));
+  window._IG_LB = { list: list, i: i };
+  _igLbPaint();
+}
+
+function _igLbInit() {
+  if (window._IG_LB_INIT) return;
+  window._IG_LB_INIT = true;
+  document.addEventListener('click', function (e) {
+    const t = e.target;
+    const a = (t && t.closest) ? t.closest('[data-iglb]') : null;
+    if (!a) return;
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;  // 새 탭으로 여는 길
+    e.preventDefault();
+    const g = a.getAttribute('data-iglb');
+    const all = Array.prototype.slice.call(document.querySelectorAll('[data-iglb="' + g + '"]'));
+    _igLbOpen(g, all.indexOf(a));
+  }, true);
+  document.addEventListener('keydown', function (e) {
+    const el = document.getElementById('ig-lightbox');
+    if (!el || el.style.display === 'none') return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); _igLbClose(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); _igLbStep(-1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); _igLbStep(1); }
+  }, true);
+}
+
 function _igMediaThumbHtml(m, big) {
   const side = big ? 148 : 92;
   const box = 'width:' + side + 'px;height:' + side + 'px;border-radius:9px;object-fit:cover;background:#f1f5f9;display:block';
@@ -1558,10 +1700,11 @@ function _igMediaListHtml(plan) {
       return (it.kind || 'fix') === 'fix' && String(it.mid) === String(mid);
     })[0] || null;
   };
+  const _lbg = _igLbGroup('media');   // v2.3.1013: 이 목록만의 묶음 이름
   return '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:2px;align-items:flex-start">' + list.map(function (m) {
     const rv = _revOf(m.id);
     return '<div style="width:' + (rv ? 190 : 92) + 'px">'
-      + '<a href="' + _igEsc(m.url) + '" target="_blank" rel="noopener noreferrer">' + _igMediaThumbHtml(m, false) + '</a>'
+      + '<a' + _igLbAttr(_lbg, m) + '>' + _igMediaThumbHtml(m, false) + '</a>'
       + '<div style="font-size:10px;color:#64748b;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + _igEsc(m.name) + '">'
       + (m.kind === 'video' ? '🎬 ' : '') + _igEsc(m.name) + '</div>'
       + '<div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;color:#94a3b8">'
@@ -2079,12 +2222,13 @@ const IG_REF_MAX_N = 4;                     // 한 요청에 참고 4개까지
 function _igRefsHtml(refs) {
   if (!Array.isArray(refs) || !refs.length) return '';
   const box = 'width:46px;height:46px;border-radius:6px;object-fit:cover;display:block;background:#fff;border:1px solid rgba(0,0,0,.08)';
+  const _lbg = _igLbGroup('refs');   // v2.3.1013: 이 참고 묶음만의 이름
   return '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px">'
     + refs.map(function (r) {
       const inner = r.kind === 'video'
         ? '<video src="' + _igEsc(r.url) + '" style="' + box + '" muted playsinline preload="metadata"></video>'
         : '<img src="' + _igEsc(r.url) + '" style="' + box + '" loading="lazy" alt="">';
-      return '<a href="' + _igEsc(r.url) + '" target="_blank" rel="noopener noreferrer" title="'
+      return '<a' + _igLbAttr(_lbg, r) + ' title="'
         + _igEsc(r.name || '참고') + '" style="text-decoration:none">' + inner + '</a>';
     }).join('') + '</div>';
 }
@@ -2578,12 +2722,13 @@ function _igReviewHtml(plan) {
       + ' style="border:none;background:none;color:' + color + ';cursor:pointer;font-size:10.5px;'
       + 'padding:0;font-weight:700">' + label + '</button>';
   };
+  const _lbg = _igLbGroup('review');   // v2.3.1013: 검수 화면만의 묶음 이름
   const body = list.length
     ? ('<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start">'
         + list.map(function (m) {
           const rv = revOf(m.id);
           return '<div style="width:' + (rv ? 210 : 148) + 'px">'
-          + '<a href="' + _igEsc(m.url) + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;display:block">'
+          + '<a' + _igLbAttr(_lbg, m) + ' style="text-decoration:none;display:block">'
           + _igMediaThumbHtml(m, true)
           + '<div style="font-size:10.5px;color:#64748b;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'
           + _igEsc(m.name) + '</div></a>'
@@ -2666,3 +2811,10 @@ async function _igConfigSave() {
     if (host) host.innerHTML = _igVoiceSectionHtml();
   } catch (e) { alert('저장 실패: ' + ((e && e.message) || e)); }
 }
+
+/* v2.3.1013: 시안 라이트박스 — 리스너는 문서에 하나뿐이고 멱등이다. */
+window._igLbOpen = _igLbOpen;
+window._igLbStep = _igLbStep;
+window._igLbClose = _igLbClose;
+window._igLbInit = _igLbInit;
+try { _igLbInit(); } catch (e) { console.warn('[IG] lightbox init', e); }
