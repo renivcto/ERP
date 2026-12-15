@@ -40,10 +40,11 @@ const IG_STATUS = {
   approved:  { label: '기획 승인됨',    bg: '#dbeafe', fg: '#1e40af', bd: '#bfdbfe' },
   visual:    { label: '시안 검수 대기', bg: '#fae8ff', fg: '#86198f', bd: '#f5d0fe' },
   ready:     { label: '발행 대기',      bg: '#ccfbf1', fg: '#0f766e', bd: '#99f6e4' },
+  scheduled: { label: '발행 예약됨',    bg: '#e0e7ff', fg: '#3730a3', bd: '#c7d2fe' },
   published: { label: '발행됨',         bg: '#dcfce7', fg: '#166534', bd: '#bbf7d0' },
   rejected:  { label: '반려',           bg: '#fee2e2', fg: '#b91c1c', bd: '#fecaca' }
 };
-const IG_FLOW = ['requested', 'review', 'approved', 'visual', 'ready', 'published'];
+const IG_FLOW = ['requested', 'review', 'approved', 'visual', 'ready', 'scheduled', 'published'];
 
 /* 옛 기획안은 status 가 'draft'('작성 중') 다. **데이터를 고치지 않고** 읽을 때만 '기획 요청'
    으로 본다 — 마이그레이션은 되돌릴 수 없고, 이름이 바뀐 것뿐이라 고칠 이유가 없다.
@@ -146,6 +147,8 @@ async function _igLoad(force) {
     S.loadedAt = Date.now();
     // 창을 닫아 둔 사이 AI 가 끝난 것들을 '기획 승인 대기' 로 따라잡는다 (멱등)
     try { await _igAutoAdoptScan(); } catch (e) { console.warn('[IG] autoAdoptScan', e); }
+    // v2.3.1012: 예약 시각이 지났는데 아직 안 올라간 건을 알린다 (건당 한 번, 멱등)
+    try { await _igDueScan(); } catch (e) { console.warn('[IG] dueScan', e); }
   } finally { S.loading = false; }
 }
 
@@ -249,7 +252,7 @@ function _igPlansHtml() {
     + '<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:13px 16px;border-bottom:1px solid #f1f5f9">'
     + chip('all', '전체') + chip('requested', '기획 요청') + chip('review', '기획 승인 대기')
     + chip('approved', '기획 승인됨') + chip('visual', '시안 검수') + chip('ready', '발행 대기')
-    + chip('published', '발행됨') + chip('rejected', '반려')
+    + chip('scheduled', '발행 예약됨') + chip('published', '발행됨') + chip('rejected', '반려')
     + '<button type="button" onclick="openIgPlan()" style="margin-left:auto;background:#be185d;color:#fff;border:none;'
     + 'padding:8px 16px;border-radius:8px;font-size:12.5px;font-weight:800;cursor:pointer">+ 새 기획 요청</button>'
     + '</div>'
@@ -376,6 +379,7 @@ function openIgPlan(id) {
     + '<div style="padding:16px 20px;max-height:calc(100vh - 210px);overflow-y:auto">'
     + (reqOpen ? '' : _igPlanHeadHtml(d))
     + '<div id="ig-review-box">' + _igReviewHtml(d) + '</div>'
+    + '<div id="ig-pub-box">' + _igPublishBoxHtml(d) + '</div>'   // v2.3.1012: 발행 예약
     /* ① 기획 요청 — **사람이 적는 칸**. 저장하면 AI 기획이 바로 시작된다. */
     + (!reqOpen ? '' : ('<div style="border:1px solid #fed7aa;background:#fffbf5;border-radius:11px;padding:12px 13px 2px">'
     + '<div style="font-size:11.5px;font-weight:800;color:#9a3412;margin-bottom:9px">📝 기획 요청'
@@ -470,7 +474,10 @@ function _igPlanActionsHtml(isNew, d) {
     out += btn('🎨 시안 검수 요청', '_igAskVisual()', pink);
   }
   else if (st === 'visual') { out += btn('반려', '_igPlanReject()', red); out += btn('✅ 시안 승인 (2차)', '_igPlanSave(\'ready\')', pink); }
-  else if (st === 'ready') out += btn('📤 발행 완료로 표시', '_igPlanSave(\'published\')', pink);
+  /* v2.3.1012: 발행 대기·발행 예약됨 둘 다 [발행 완료로 표시] 를 둔다.
+     자동 발행이 붙기 전까지는 사람이 올리고 이 버튼으로 표시한다. 예약 걸기·무르기는
+     위쪽 '📤 발행 예약' 상자에 있다(날짜칸이 버튼 줄에 들어가면 좁다). */
+  else if (st === 'ready' || st === 'scheduled') out += btn('📤 발행 완료로 표시', '_igPlanSave(\'published\')', pink);
   out += btn('🗑 삭제', '_igPlanDelete()', red);
   return out;
 }
@@ -1534,7 +1541,12 @@ function _igMediaListHtml(plan) {
   }
   /* v2.3.984: 올라온 시안을 **그 컷만** 집어 AI 에게 고쳐 달라고 거는 버튼.
      승인 전(requested·review)에는 띄우지 않는다 — 기획이 아직 안 굳었다. */
-  const canFix = !!(plan && plan.id) && ['visual', 'approved'].indexOf(_igStatusKey(plan)) >= 0;
+  /* v2.3.1012: '발행 대기'·'발행 예약됨' 에서도 고칠 수 있다 — 2차 승인 뒤에 눈에 띈
+     것을 고치려고 [반려](기획 전체를 되돌린다)를 쓰는 건 과하다. 누르면 기획안이
+     **'시안 검수 대기' 로 돌아가고 걸려 있던 발행 예약은 풀린다**(_igVisualReviseAsk).
+     고치는 중인 것이 예약 시각에 그대로 올라가면 안 된다. */
+  const canFix = !!(plan && plan.id)
+    && ['visual', 'approved', 'ready', 'scheduled'].indexOf(_igStatusKey(plan)) >= 0;
   /* v2.3.985: 걸어 둔 수정 지시를 **그 컷 바로 밑에** 보여 준다 — 띠에만 적으면
      어느 컷 얘기인지 눈으로 잇기 어렵다(사용자 지시 2026-12-10). 지시가 붙은 칸만 넓어진다. */
   const _vj = _igVisualJobOf(plan);
@@ -1618,6 +1630,294 @@ function _igVisualAddHtml(d) {
       + '</div>';
   });
   return out + '</div>';
+}
+
+/* ── 📤 발행 예약 (v2.3.1012) ──────────────────────────────────────────
+   '발행 대기' 에서 사람이 시각을 정하면 `scheduled` 가 되고, 그 시각에
+   서버 워커가 igPublishQueue/Claim/Done 으로 집어 가 실제로 올린다.
+
+   🚧 **지금은 인스타에 올릴 권한이 없다.** Content Publishing API 는
+   `instagram_content_publish` 권한이 필요한데 앱 심사 + 비즈니스 인증을
+   거쳐야 하고(수 주), igConfig.igUserId·fbPageId 도 비어 있다. 서버에 있는
+   메타 토큰은 **광고 인사이트 읽기용**이라 이것과 다른 권한이다.
+   → 토큰이 생기기 전까지는 예약 시각에 **알리기만** 하고(_igDueScan),
+     사람이 [발행 완료로 표시] 를 누른다. 워커 계약은 미리 만들어 두었으므로
+     토큰이 생기면 서버 쪽만 붙이면 되고 이 화면·데이터는 그대로다.
+
+   ⚠ 시각은 **절대 시각(epoch ms)** 인 publishAtMs 로 비교한다. 서버는 UTC 라
+     'YYYY-MM-DD HH:MM' 문자열만 두면 9시간 어긋난다. 보여 주는 문자열
+     publishAt 은 사람이 읽기 위한 것이고, 판단은 늘 ms 로 한다. */
+function _igPubJobOf(p) {
+  const j = p && p.publishJob;
+  return (j && typeof j === 'object') ? j : null;
+}
+function _igPubAtMs(p) {
+  const n = Number(p && p.publishAtMs);
+  return (isFinite(n) && n > 0) ? n : 0;
+}
+/* 'YYYY-MM-DDTHH:MM'(datetime-local, 로컬 시각) → epoch ms. 못 읽으면 0. */
+function _igPubParse(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(String(v || '').trim());
+  if (!m) return 0;
+  const t = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], 0, 0).getTime();
+  return isFinite(t) ? t : 0;
+}
+function _igPubFmt(ms) {
+  if (!ms) return '';
+  const d = new Date(ms), p = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+    + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+/* datetime-local 입력칸에 넣을 값. 비어 있으면 '내일 오전 9시' 를 권한다. */
+function _igPubInputVal(p) {
+  const ms = _igPubAtMs(p);
+  if (ms) return _igPubFmt(ms).replace(' ', 'T');
+  const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0);
+  return _igPubFmt(d.getTime()).replace(' ', 'T');
+}
+
+function _igPublishBoxHtml(d) {
+  if (!d || !d.id) return '';
+  const st = _igStatusKey(d);
+  if (st !== 'ready' && st !== 'scheduled') return '';
+  const nMedia = _igMediaOf(d).length;
+  const job = _igPubJobOf(d) || {};
+  const box = (bg, bd, inner) => '<div style="border:1px solid ' + bd + ';background:' + bg
+    + ';border-radius:11px;padding:12px 13px;margin-bottom:13px">' + inner + '</div>';
+
+  if (st === 'scheduled') {
+    const running = job.status === 'running';
+    const err = job.status === 'error' ? String(job.error || '') : '';
+    return box('#eef2ff', '#c7d2fe',
+      '<div style="font-size:11.5px;font-weight:800;color:#3730a3;margin-bottom:6px">🗓 발행 예약됨</div>'
+      + '<div style="font-size:14px;font-weight:800;color:#1e1b4b">' + _igEsc(_igPubFmt(_igPubAtMs(d)) || d.publishAt || '') + '</div>'
+      + (running
+          ? '<div style="font-size:11.5px;color:#4338ca;margin-top:5px">⏳ <b>지금 올리는 중</b>입니다 — 끝날 때까지 기다려 주세요.</div>'
+          : (err
+              ? '<div style="font-size:11.5px;color:#b91c1c;margin-top:5px">⚠️ 발행 실패: ' + _igEsc(err) + '</div>'
+              : '<div style="font-size:11.5px;color:#4338ca;line-height:1.65;margin-top:5px">'
+                + '그 시각이 되면 알려 드립니다. <b>자동 발행은 아직 켜져 있지 않습니다</b> — '
+                + '인스타 발행 권한(심사 필요)이 나오면 이 예약 그대로 자동으로 올라갑니다.</div>'))
+      + (running ? '' : ('<div style="margin-top:9px;display:flex;gap:7px;flex-wrap:wrap">'
+        + '<button type="button" onclick="_igScheduleCancel()" style="background:#fff;border:1px solid #c7d2fe;color:#4338ca;'
+        + 'padding:6px 13px;border-radius:7px;font-size:11.5px;font-weight:700;cursor:pointer">예약 취소</button>'
+        + '</div>')));
+  }
+
+  // st === 'ready'
+  return box('#f0fdfa', '#99f6e4',
+    '<div style="font-size:11.5px;font-weight:800;color:#0f766e;margin-bottom:7px">📤 발행 예약</div>'
+    + (nMedia
+        ? ('<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'
+          + '<input id="ig-pub-at" type="datetime-local" value="' + _igEsc(_igPubInputVal(d)) + '"'
+          + ' style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;font-family:inherit">'
+          + '<button type="button" onclick="_igSchedule()" style="background:#0f766e;color:#fff;border:none;'
+          + 'padding:8px 15px;border-radius:8px;font-size:12.5px;font-weight:800;cursor:pointer">🗓 발행 예약</button>'
+          + '</div>'
+          + '<div style="font-size:11px;color:#64748b;line-height:1.65;margin-top:7px">'
+          + '예약하면 그 시각에 알려 드립니다. <b>자동 발행 권한은 아직 신청 전</b>이라, '
+          + '지금은 알림을 받고 [발행 완료로 표시] 를 눌러 주세요.</div>')
+        : '<div style="font-size:11.5px;color:#b91c1c">시안이 한 장도 없습니다 — 올릴 것이 있어야 예약할 수 있습니다.</div>'));
+}
+
+/* 예약 걸기. 지난 시각·시안 0장은 막는다. */
+async function _igSchedule() {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  const id = _igEditingId();
+  if (!id) { alert('기획안을 먼저 저장해 주세요'); return; }
+  const plan = _igPlanById(id);
+  if (!_igMediaOf(plan).length) { alert('시안이 한 장도 없습니다 — 올릴 것이 있어야 예약할 수 있습니다.'); return; }
+  const ms = _igPubParse(_igVal('ig-pub-at'));
+  if (!ms) { alert('발행 시각을 골라 주세요'); return; }
+  if (ms < Date.now() - 60 * 1000) { alert('이미 지난 시각입니다 — 앞으로의 시각을 골라 주세요.'); return; }
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const me = _igMe();
+  const next = await _igMutateArr('igPlans', (arr) => {
+    const i = arr.findIndex(x => x && String(x.id) === String(id));
+    if (i < 0) return arr;
+    const cur = arr[i];
+    const oj = _igPubJobOf(cur);
+    if (oj && oj.status === 'running') return arr;          // 올리는 중이면 손대지 않는다
+    const log = Array.isArray(cur.log) ? cur.log.slice() : [];
+    log.push({ to: 'scheduled', by: me, at: now, note: _igPubFmt(ms) + ' 에 발행' });
+    arr[i] = Object.assign({}, cur, {
+      status: 'scheduled', publishAt: _igPubFmt(ms), publishAtMs: ms,
+      publishJob: { status: 'queued', at: now, by: me },
+      log: log, updatedAt: now, updatedBy: me
+    });
+    return arr;
+  });
+  window._IG.plans = next;
+  openIgPlan(id);
+  showNotif('🗓 ' + _igPubFmt(ms) + ' 에 발행하도록 예약했습니다', 'success');
+}
+
+/* 예약 무르기 → '발행 대기' 로 되돌린다. 올리는 중이면 거절. */
+async function _igScheduleCancel() {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  const id = _igEditingId();
+  if (!id) return;
+  if (!confirm('발행 예약을 취소할까요?\n기획안은 [발행 대기] 로 돌아갑니다.')) return;
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const me = _igMe();
+  let blocked = false;
+  const next = await _igMutateArr('igPlans', (arr) => {
+    const i = arr.findIndex(x => x && String(x.id) === String(id));
+    if (i < 0) return arr;
+    const cur = arr[i];
+    const oj = _igPubJobOf(cur);
+    if (oj && oj.status === 'running') { blocked = true; return arr; }
+    const log = Array.isArray(cur.log) ? cur.log.slice() : [];
+    log.push({ to: 'ready', by: me, at: now, note: '발행 예약 취소' });
+    arr[i] = Object.assign({}, cur, {
+      status: 'ready', publishAt: '', publishAtMs: 0,
+      publishJob: Object.assign({}, oj || {}, { status: 'done', doneAt: now, cancelled: true }),
+      log: log, updatedAt: now, updatedBy: me
+    });
+    return arr;
+  });
+  if (blocked) { alert('지금 올리는 중이라 취소할 수 없습니다.'); return; }
+  window._IG.plans = next;
+  openIgPlan(id);
+  showNotif('발행 예약을 취소했습니다 — 발행 대기 로 되돌렸습니다', 'success');
+}
+
+/* ── 발행 워커 계약 ────────────────────────────────────────────────────
+   시안 쪽(igVisualQueue/Claim/Release)과 같은 모양이다. 전부 트랜잭션이고 멱등.
+   집어 갈 수 있는지는 **_igPublishTakeable 한 곳**에서만 판단한다 —
+   Queue 와 Claim 이 다른 조건을 보면 목록엔 뜨는데 잠기지 않아 매번 집었다 놨다 한다
+   (시안 쪽에서 실제로 겪은 사고다). */
+function _igPublishTakeable(p, nowMs) {
+  if (!p) return false;
+  if (_igStatusKey(p) !== 'scheduled') return false;
+  const j = _igPubJobOf(p);
+  if (!j || j.status !== 'queued') return false;
+  const at = _igPubAtMs(p);
+  if (!at || at > (nowMs || Date.now())) return false;      // 아직 때가 아니다
+  return !!_igMediaOf(p).length;                            // 올릴 것이 있어야 한다
+}
+function igPublishQueue() {
+  const now = Date.now();
+  return (window._IG.plans || []).filter(function (p) { return _igPublishTakeable(p, now); })
+    .map(function (p) {
+      return {
+        id: String(p.id), title: p.title || '', product: p.product || '',
+        format: p.format || p.mediaType || '', publishAt: p.publishAt || '', publishAtMs: _igPubAtMs(p),
+        hook: p.hook || '', caption: p.caption || '', hashtags: p.hashtags || '',
+        media: _igMediaOf(p).map(function (m) {
+          return { id: m.id, name: m.name || '', kind: m.kind || 'image', url: m.url || '' };
+        })
+      };
+    });
+}
+async function igPublishClaim(id) {
+  let brief = null;
+  const next = await _igMutateArr('igPlans', (arr) => {
+    const i = arr.findIndex(x => x && String(x.id) === String(id));
+    if (i < 0) return arr;
+    const cur = arr[i];
+    if (!_igPublishTakeable(cur, Date.now())) return arr;   // 이미 누가 집었거나 때가 아니다
+    const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    arr[i] = Object.assign({}, cur, {
+      publishJob: Object.assign({}, _igPubJobOf(cur) || {}, { status: 'running', claimedAt: now })
+    });
+    brief = { id: String(cur.id), title: cur.title || '', hook: cur.hook || '',
+              caption: cur.caption || '', hashtags: cur.hashtags || '',
+              format: cur.format || cur.mediaType || '',
+              media: _igMediaOf(cur).map(function (m) {
+                return { id: m.id, name: m.name || '', kind: m.kind || 'image', url: m.url || '' };
+              }) };
+    return arr;
+  });
+  window._IG.plans = next;
+  return brief;
+}
+/* 실제로 올라갔다 → 발행됨. res = {igMediaId, permalink} */
+async function igPublishDone(id, res) {
+  const r = res || {};
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const next = await _igMutateArr('igPlans', (arr) => {
+    const i = arr.findIndex(x => x && String(x.id) === String(id));
+    if (i < 0) return arr;
+    const cur = arr[i];
+    if (_igStatusKey(cur) === 'published') return arr;      // 멱등
+    const log = Array.isArray(cur.log) ? cur.log.slice() : [];
+    log.push({ to: 'published', by: r.by || '자동 발행', at: now,
+               note: r.permalink ? String(r.permalink) : '' });
+    arr[i] = Object.assign({}, cur, {
+      status: 'published',
+      publishJob: Object.assign({}, _igPubJobOf(cur) || {}, {
+        status: 'done', doneAt: now,
+        igMediaId: r.igMediaId || '', permalink: r.permalink || ''
+      }),
+      log: log, updatedAt: now, updatedBy: r.by || '자동 발행'
+    });
+    return arr;
+  });
+  window._IG.plans = next;
+  _igPaintBody();
+  return true;
+}
+/* 실패 → 다시 대기(재시도) 또는 error(사람에게). */
+async function igPublishRelease(id, err) {
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const next = await _igMutateArr('igPlans', (arr) => {
+    const i = arr.findIndex(x => x && String(x.id) === String(id));
+    if (i < 0) return arr;
+    const cur = arr[i];
+    const j = _igPubJobOf(cur);
+    if (!j || j.status !== 'running') return arr;
+    arr[i] = Object.assign({}, cur, {
+      publishJob: Object.assign({}, j, err
+        ? { status: 'error', error: String(err), erroredAt: now }
+        : { status: 'queued', claimedAt: '' })
+    });
+    return arr;
+  });
+  window._IG.plans = next;
+  return true;
+}
+
+/* ── 예약 시각이 지났는데 아직 안 올라간 건을 알린다 (v2.3.1012) ───────
+   자동 발행이 붙기 전까지의 다리다. 목록을 열 때 한 번 돈다.
+   ⚠ 한 건당 한 번만 알린다(publishJob.notifiedAt). 매번 알리면 ERP 를 열 때마다
+     같은 알림이 쌓인다. 서버 푸시(`_pushEnqueue`)는 index.html 의 함수라
+     없을 수도 있으니 맨 식별자 + try 로 가드한다(window.DB 사고와 같은 이유). */
+async function _igDueScan() {
+  try {
+    if (typeof canWrite === 'function' && !canWrite()) return 0;
+  } catch (_) { return 0; }
+  const now = Date.now();
+  const due = (window._IG.plans || []).filter(function (p) {
+    if (_igStatusKey(p) !== 'scheduled') return false;
+    const j = _igPubJobOf(p);
+    if (!j || j.status !== 'queued') return false;
+    const at = _igPubAtMs(p);
+    return !!at && at <= now && !j.notifiedAt;
+  }).slice(0, 5);
+  if (!due.length) return 0;
+  const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  for (const p of due) {
+    const next = await _igMutateArr('igPlans', (arr) => {
+      const i = arr.findIndex(x => x && String(x.id) === String(p.id));
+      if (i < 0) return arr;
+      const cur = arr[i], j = _igPubJobOf(cur);
+      if (!j || j.status !== 'queued' || j.notifiedAt) return arr;   // 멱등
+      arr[i] = Object.assign({}, cur, {
+        publishJob: Object.assign({}, j, { notifiedAt: stamp })
+      });
+      return arr;
+    });
+    window._IG.plans = next;
+    try {
+      if (typeof _pushEnqueue === 'function') {
+        await _pushEnqueue('etc', '📤 인스타 발행 시간입니다',
+          (p.title || '기획안') + ' · ' + (p.publishAt || '') + ' 예약', 'igauto');
+      }
+    } catch (e) { console.warn('[IG] 발행 알림', e); }
+  }
+  try { showNotif('📤 발행 시각이 된 기획안이 ' + due.length + '건 있습니다', 'warning'); } catch (_) {}
+  return due.length;
 }
 
 function _igMediaSectionHtml(d) {
@@ -1987,6 +2287,11 @@ async function _igVisualReviseAsk(mid) {
   if (cvj && cvj.status === 'running') {
     alert('지금 AI 가 이 기획안의 시안을 만들고 있습니다.' + '\n' + '끝난 뒤에 다시 요청해 주세요.'); return;
   }
+  /* v2.3.1012: 발행이 올라가는 중이면 시안을 바꾸지 않는다 — 올라가는 파일과 엉킨다. */
+  const _cpj = _igPubJobOf(plan);
+  if (_cpj && _cpj.status === 'running') {
+    alert('지금 이 기획안을 발행하는 중입니다.' + '\n' + '끝난 뒤에 다시 요청해 주세요.'); return;
+  }
   const prev = (cvj && cvj.mode === 'revise' && Array.isArray(cvj.items))
     ? (cvj.items.filter(function (it) { return String(it.mid) === String(mid); })[0] || null) : null;
   const got = await _igReqModal({
@@ -2024,10 +2329,23 @@ async function _igVisualReviseAsk(mid) {
     log.push({ to: '✏️ 시안 수정 요청', by: me, at: now,
                note: (m.name || '') + ' — ' + String(note).trim()
                  + (got.refs.length ? (' (참고 ' + got.refs.length + '개)') : '') });
-    arr[i] = Object.assign({}, cur, {
-      visualJob: { status: 'queued', mode: 'revise', at: now, by: me, items: items },
-      log: log, updatedAt: now, updatedBy: me
-    });
+    const patch = { visualJob: { status: 'queued', mode: 'revise', at: now, by: me, items: items },
+                    log: log, updatedAt: now, updatedBy: me };
+    /* v2.3.1012: 2차 승인 뒤(발행 대기·발행 예약됨)에 고쳐 달라고 하면 **'시안 검수 대기'
+       로 되돌리고 발행 예약을 푼다.** 고치는 중인 시안이 예약 시각에 그대로 올라가면
+       안 된다. 올리는 중(running)이면 위에서 이미 막혀 여기까지 오지 않는다. */
+    const _st = _igStatusKey(cur);
+    if (_st === 'ready' || _st === 'scheduled') {
+      patch.status = 'visual';
+      log.push({ to: 'visual', by: me, at: now, note: '시안 수정 요청으로 되돌림' });
+      if (_st === 'scheduled') {
+        patch.publishAt = ''; patch.publishAtMs = 0;
+        patch.publishJob = Object.assign({}, _igPubJobOf(cur) || {},
+          { status: 'done', doneAt: now, cancelled: true });
+        log.push({ to: 'ready', by: me, at: now, note: '발행 예약 해제 (시안 수정)' });
+      }
+    }
+    arr[i] = Object.assign({}, cur, patch);
     return arr;
   });
   window._IG.plans = next;
@@ -2225,6 +2543,14 @@ try {
   window.igVisualClaim = igVisualClaim;
   window.igVisualRelease = igVisualRelease;
   window._igVisualReviseAsk = _igVisualReviseAsk;
+  // v2.3.1012: 발행 예약 + 발행 워커 계약
+  window._igSchedule = _igSchedule;
+  window._igScheduleCancel = _igScheduleCancel;
+  window.igPublishQueue = igPublishQueue;
+  window.igPublishClaim = igPublishClaim;
+  window.igPublishDone = igPublishDone;
+  window.igPublishRelease = igPublishRelease;
+  window._igDueScan = _igDueScan;
   window._igVisualReviseCancel = _igVisualReviseCancel;
   window._igVisualAddAsk = _igVisualAddAsk;
   window._igVisualRequeue = _igVisualRequeue;
