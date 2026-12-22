@@ -44,6 +44,130 @@ function _cpTitle(r) {
 function _cpPct(n) { return (Math.round((Number(n)||0)*10)/10) + '%'; }
 function _cpEsc(s) { return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 function _cpNum(id) { const el = document.getElementById(id); return el ? (parseFloat(String(el.value).replace(/,/g,''))||0) : 0; }
+/* 속성값용 이스케이프 — _cpEsc 는 따옴표를 안 막아서 title="…" 안에서 깨진다 */
+function _cpAttr(s) { return _cpEsc(s).replace(/"/g, '&quot;'); }
+
+/* ═══════════════════════════════════════════════════════════════════
+   🖼 썸네일 (v2.3.1015)
+   두 단계다 — **대표 구성 썸네일**(행 하나, `r.thumb`)과
+   **세트별 썸네일**(세트마다, `st.thumb`). 사용자 지시 2026-12-23.
+
+   🚨 base64 로 넣지 말 것. 수익계산은 `staff_data/channel_profit` **문서 하나**에
+   전부 들어간다 — 이미지를 인라인하면 Firestore 1MB 한도를 넘겨 저장이 조용히
+   실패하고, 다음 로드에서 옛 데이터가 되살아난다(이 저장소의 반복 사고 클래스).
+   Storage 에 올리고 URL 만 남긴다. 올리는 일은 호스트가 한다(`CP_STORE.upload`) —
+   임원용은 `_storageUploadFile`, 직원용은 `upToStorage` 로 경로 규약이 다르다.
+   ═══════════════════════════════════════════════════════════════════ */
+var _CP_THUMB_MAX_MB = 10;
+
+function _cpThumbUrl(t) {
+  if (!t) return '';
+  var u = (typeof t === 'string') ? t : (t.url || '');
+  return /^https?:\/\//i.test(String(u)) ? String(u) : '';
+}
+/* 창이 열려 있는 동안의 썸네일 초안. 열 때 행에서 씨를 뿌리고 _cpReadModal 이 읽는다. */
+function _cpThumbState() {
+  if (!window._CP_THUMBS) window._CP_THUMBS = { main:null, s1:null, s2:null };
+  return window._CP_THUMBS;
+}
+async function _cpUpload(file) {
+  if (!file) return null;
+  if (!/^image\//i.test(String(file.type||''))) throw new Error('이미지 파일만 올릴 수 있습니다');
+  if (file.size > _CP_THUMB_MAX_MB * 1024 * 1024) throw new Error('이미지가 너무 큽니다 (최대 ' + _CP_THUMB_MAX_MB + 'MB)');
+  var up = (window.CP_STORE && typeof window.CP_STORE.upload === 'function') ? window.CP_STORE.upload : null;
+  if (!up) throw new Error('이 화면에서는 이미지를 올릴 수 없습니다');
+  var url = await up(file);
+  if (!/^https?:\/\//i.test(String(url||''))) throw new Error('업로드 주소를 받지 못했습니다');
+  return { url: String(url), name: String(file.name||''), at: Date.now() };
+}
+/* 썸네일 한 칸 (모달 안). slot: 'main' | 's1' | 's2' */
+function _cpThumbBoxHtml(slot, px, label) {
+  px = px || 56;
+  var u = _cpThumbUrl(_cpThumbState()[slot]);
+  var BTN = 'border-radius:6px;padding:3px 10px;font-size:11px;font-weight:700;cursor:pointer;line-height:1.5;white-space:nowrap';
+  return '<div id="cp-thumb-box-' + slot + '" style="display:flex;align-items:center;gap:8px">'
+    + (u
+      ? '<img src="' + _cpAttr(u) + '" alt="" onclick="_cpThumbZoom(this.src)" title="크게 보기" style="width:' + px + 'px;height:' + px + 'px;object-fit:cover;border-radius:9px;border:1px solid #cbd5e1;background:#f8fafc;cursor:zoom-in;flex-shrink:0">'
+      : '<div style="width:' + px + 'px;height:' + px + 'px;border-radius:9px;border:1px dashed #cbd5e1;background:#f8fafc;display:flex;align-items:center;justify-content:center;font-size:' + Math.round(px/3) + 'px;color:#cbd5e1;flex-shrink:0">🖼</div>')
+    + '<div style="display:flex;flex-direction:column;gap:4px">'
+    + '<button type="button" id="cp-thumb-btn-' + slot + '" onclick="_cpThumbPick(\'' + slot + '\')" style="' + BTN + ';background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe">'
+    + (u ? '바꾸기' : (label || '사진 올리기')) + '</button>'
+    + (u ? '<button type="button" onclick="_cpThumbClear(\'' + slot + '\')" style="' + BTN + ';background:#f8fafc;color:#64748b;border:1px solid #e2e8f0">빼기</button>' : '')
+    + '</div></div>';
+}
+function _cpThumbPaint(slot, px, label) {
+  var box = document.getElementById('cp-thumb-box-' + slot);
+  if (!box) return;
+  var tmp = document.createElement('div');
+  tmp.innerHTML = _cpThumbBoxHtml(slot, px || Number(box.dataset.px) || 56, label || box.dataset.label || '');
+  if (tmp.firstChild) {
+    tmp.firstChild.dataset.px = px || box.dataset.px || 56;
+    if (label || box.dataset.label) tmp.firstChild.dataset.label = label || box.dataset.label;
+    box.replaceWith(tmp.firstChild);
+  }
+}
+window._cpThumbPick = function(slot) {
+  var inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*';
+  inp.onchange = async function() {
+    var f = inp.files && inp.files[0]; if (!f) return;
+    var btn = document.getElementById('cp-thumb-btn-' + slot);
+    if (btn) { btn.disabled = true; btn.textContent = '올리는 중…'; }
+    try {
+      var t = await _cpUpload(f);
+      _cpThumbState()[slot] = t;
+      if (typeof showNotif === 'function') showNotif('🖼 사진을 올렸습니다', 'success');
+    } catch (e) {
+      if (typeof showNotif === 'function') showNotif('업로드 실패: ' + ((e && e.message) || e), 'warning');
+      else console.warn('[수익계산] 썸네일 업로드 실패:', e);
+    } finally {
+      _cpThumbPaint(slot);     // 성공이든 실패든 버튼을 되돌린다
+    }
+  };
+  inp.click();
+};
+/* ⚠ 목록에서만 뺀다 — Storage 파일은 지우지 않는다. 사람이 올린 것을
+   되돌릴 수 없게 없애지 않는다(인스타 시안 '빼기' 와 같은 원칙). */
+window._cpThumbClear = function(slot) {
+  _cpThumbState()[slot] = null;
+  _cpThumbPaint(slot);
+};
+function _cpZoomClose() { var p = document.getElementById('cp-thumb-zoom'); if (p) p.remove(); }
+window._cpZoomClose = _cpZoomClose;
+window._cpThumbZoom = function(url, cap) {
+  if (!url) return;
+  _cpZoomClose();
+  var ov = document.createElement('div');
+  ov.id = 'cp-thumb-zoom';
+  // 수익계산 모달(99988)·상세(99989) 위에 떠야 한다
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.85);z-index:100020;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:28px';
+  // 드래그로 글자를 긁다 손을 뗀 곳이 배경이어도 닫히지 않게 — mousedown 도 본다
+  var down = false;
+  ov.addEventListener('mousedown', function(e){ down = (e.target === ov); });
+  ov.addEventListener('click', function(e){ if (e.target === ov && down) _cpZoomClose(); });
+  ov.innerHTML = '<img src="' + _cpAttr(url) + '" alt="" style="max-width:92vw;max-height:80vh;border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.5);background:#fff">'
+    + (cap ? '<div style="color:#e2e8f0;font-size:13px;font-weight:700;max-width:80vw;text-align:center">' + _cpEsc(cap) + '</div>' : '')
+    + '<div style="display:flex;gap:8px">'
+    + '<a href="' + _cpAttr(url) + '" target="_blank" rel="noopener noreferrer" style="background:rgba(255,255,255,.14);color:#e2e8f0;border:1px solid rgba(255,255,255,.3);padding:7px 15px;border-radius:8px;font-size:12px;font-weight:700;text-decoration:none">원본 열기 ↗</a>'
+    + '<button onclick="_cpZoomClose()" style="background:#fff;color:#0f172a;border:none;padding:7px 18px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer">닫기 (Esc)</button>'
+    + '</div>';
+  document.body.appendChild(ov);
+};
+/* 리스너는 문서에 하나, 멱등 — 나중에 그려지는 표·상세에도 그대로 먹는다 */
+if (!window._CP_ZOOM_KEY) {
+  window._CP_ZOOM_KEY = true;
+  document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape' && document.getElementById('cp-thumb-zoom')) { e.stopPropagation(); _cpZoomClose(); }
+  }, true);
+}
+/* 표·상세에서 쓰는 작은 썸네일 (읽기 전용) */
+function _cpThumbMini(t, px, cap) {
+  var u = _cpThumbUrl(t);
+  if (!u) return '';
+  return '<img src="' + _cpAttr(u) + '" alt="" onclick="event.stopPropagation();_cpThumbZoom(this.src,this.getAttribute(\'data-cap\'))"'
+    + ' data-cap="' + _cpAttr(cap || '') + '" title="크게 보기"'
+    + ' style="width:' + px + 'px;height:' + px + 'px;object-fit:cover;border-radius:7px;border:1px solid #e2e8f0;background:#f8fafc;cursor:zoom-in;flex-shrink:0;vertical-align:middle">';
+}
 
 /* v2.3.722 — 세트(제품+판매가+원가+목표수량). 2번 세트는 비워 둘 수 있다. */
 function _cpSetPrice(st) {
@@ -87,7 +211,8 @@ function _cpCalc(r) {
       const sold = Math.round(qty * conv);
       hsRevenue += price * qty; orderQty += qty; soldQty += sold; cogsFromSets += unit * sold;
       setRows.push({ no: i+1, name: _cpSetName(st), price, qty, sold, cogsUnit: unit, amount: price * qty,
-                     itemId: st.itemId || '', cogsManual: (st.cogsMode === 'manual') });
+                     itemId: st.itemId || '', cogsManual: (st.cogsMode === 'manual'),
+                     thumb: st.thumb || null });   // v2.3.1015: 세트별 썸네일
     });
     actualRevenue = hsRevenue * conv;
     achieveRate = targetCost > 0 ? (hsRevenue / targetCost * 100) : 0;
@@ -106,6 +231,11 @@ function _cpCalc(r) {
   const insertVat = insertFee * 0.1;   // v1.9.949: 자동 10% (인서트 부가세 입력칸 제거)
   const hsComm = actualRevenue * (Number(r.hsCommPct)||0) / 100;          // 홈쇼핑 수수료(부가세 포함)
   const vendorComm = actualRevenue * (Number(r.vendorCommPct)||0) / 100;  // 밴더 수수료(부가세 포함)
+  // v2.3.1015: 카드수수료(%) · 쿠폰(원 총액) — 둘 다 **부가세 포함** 값으로 받는다(사용자 지시).
+  //   그래서 순이익에서 뺄 때 ÷1.1 로 공급가 환산한다 — 홈쇼핑·밴더 수수료와 같은 취급이다.
+  //   특약금·게스트비·인서트비·제품원가(이미 공급가)와 섞어 쓰지 말 것.
+  const cardFee = actualRevenue * (Number(r.cardFeePct)||0) / 100;        // 카드수수료(부가세 포함)
+  const coupon = Number(r.coupon)||0;                                     // 쿠폰 총액(부가세 포함)
   const cogs = (cogsFromSets != null) ? cogsFromSets : (soldQty * _cpLiveCost(r));   // 제품원가
   const cogsVat = cogs * 0.1;
   // v1.9.947: 순이익 = 부가세 제외(공급가) 기준. 매출·수수료는 부가세 포함값이라 ÷1.1 로
@@ -113,10 +243,14 @@ function _cpCalc(r) {
   const netRevenue    = actualRevenue / 1.1;   // 실제매출 공급가
   const netHsComm     = hsComm / 1.1;          // 홈쇼핑수수료 공급가
   const netVendorComm = vendorComm / 1.1;      // 밴더수수료 공급가
-  const settlement = netRevenue - specialFee - guestFee - insertFee - netHsComm - netVendorComm - cogs;
+  const netCardFee    = cardFee / 1.1;         // 카드수수료 공급가 (v2.3.1015)
+  const netCoupon     = coupon / 1.1;          // 쿠폰 공급가 (v2.3.1015)
+  const settlement = netRevenue - specialFee - guestFee - insertFee - netHsComm - netVendorComm
+                     - netCardFee - netCoupon - cogs;
   const profitRate = netRevenue > 0 ? (settlement / netRevenue * 100) : 0;
   return { hsRevenue, actualRevenue, orderQty, soldQty, achieveRate, sets: setRows,
-           specialFee, specialVat, guestFee, guestVat, insertFee, insertVat, hsComm, vendorComm, cogs, cogsVat, settlement, profitRate };
+           specialFee, specialVat, guestFee, guestVat, insertFee, insertVat, hsComm, vendorComm,
+           cardFee, coupon, cogs, cogsVat, settlement, profitRate };
 }
 
 // ── 저장 / 로드 (IndexedDB 주 저장 + localStorage 보조 + updatedAt 비교) ──
@@ -254,12 +388,13 @@ function _cpRenderTable() {
   // 회차 / 방송 유형 / 홈쇼핑 방송 주문 / 실제매출 — sticky-left 4개
   // v2.3.724: 고정 4칸이 넓어 오른쪽 칸들이 밀렸다 — 내용에 맞게 줄인다(회차 40 · 유형 124 · 금액 124 · 실매출 120)
   // v2.3.728: 회차 + 방송 유형 → '채널 · 회차' 한 칸
-  h += TH('채널 · 회차','position:sticky;left:0;z-index:4;width:150px;min-width:150px;max-width:150px');
-  h += TH('목표 주문 금액','position:sticky;left:150px;z-index:4;width:124px;min-width:124px;max-width:124px') + TH('예상 실매출','background:#e0f2fe;position:sticky;left:274px;z-index:4;width:120px;min-width:120px;max-width:120px');
+  // v2.3.1015: 대표 구성 썸네일 + 구성이 들어가 첫 칸이 150 → 190. 뒤 sticky 자리도 같이 밀린다.
+  h += TH('채널 · 회차','position:sticky;left:0;z-index:4;width:190px;min-width:190px;max-width:190px');
+  h += TH('목표 주문 금액','position:sticky;left:190px;z-index:4;width:124px;min-width:124px;max-width:124px') + TH('예상 실매출','background:#e0f2fe;position:sticky;left:314px;z-index:4;width:120px;min-width:120px;max-width:120px');
   // 순이익 / 수익률 — 비스티키 (자연 흐름 위치)
-  h += TH('예상 순이익<span style="cursor:help;color:#0ea5e9;font-weight:700;font-size:10px;margin-left:1px;vertical-align:super" title="순이익 = 부가세 제외(공급가) 기준 순이익&#10;&#10;= 실제매출 ÷ 1.1&#10;  - 특약금&#10;  - 게스트비&#10;  - 인서트비&#10;  - 홈쇼핑수수료 ÷ 1.1&#10;  - 밴더수수료 ÷ 1.1&#10;  - 제품원가&#10;&#10;※ 특약금·게스트비·인서트비·제품원가는 이미 공급가(부가세 별도) 입력값">ⓘ</span><div style="font-size:9px;color:#b45309;font-weight:600;margin-top:1px">부가세 제외</div>','background:#fffbeb;border-bottom-color:#fde68a;width:120px;min-width:120px;max-width:120px');
+  h += TH('예상 순이익<span style="cursor:help;color:#0ea5e9;font-weight:700;font-size:10px;margin-left:1px;vertical-align:super" title="순이익 = 부가세 제외(공급가) 기준 순이익&#10;&#10;= 실제매출 ÷ 1.1&#10;  - 특약금&#10;  - 게스트비&#10;  - 인서트비&#10;  - 홈쇼핑수수료 ÷ 1.1&#10;  - 밴더수수료 ÷ 1.1&#10;  - 카드수수료 ÷ 1.1&#10;  - 쿠폰 ÷ 1.1&#10;  - 제품원가&#10;&#10;※ 홈쇼핑·밴더·카드수수료와 쿠폰은 부가세 포함 입력값 → ÷1.1&#10;※ 특약금·게스트비·인서트비·제품원가는 이미 공급가(부가세 별도) 입력값">ⓘ</span><div style="font-size:9px;color:#b45309;font-weight:600;margin-top:1px">부가세 제외</div>','background:#fffbeb;border-bottom-color:#fde68a;width:120px;min-width:120px;max-width:120px');
   h += TH('예상 수익률<div style="font-size:9px;color:#b45309;font-weight:600;margin-top:1px">부가세 제외</div>','background:#fffbeb;border-bottom-color:#fde68a;width:68px;min-width:68px;max-width:68px');
-  h += TH('구좌 목표 비용') + TH('판매가') + TH('목표 주문 수량') + TH('예상 실판매 수량','background:#e0f2fe') + TH('특약금') + TH('게스트비') + TH('인서트비') + TH('홈쇼핑 수수료') + TH('밴더 수수료') + TH('제품원가') + TH('관리');
+  h += TH('구좌 목표 비용') + TH('판매가') + TH('목표 주문 수량') + TH('예상 실판매 수량','background:#e0f2fe') + TH('특약금') + TH('게스트비') + TH('인서트비') + TH('홈쇼핑 수수료') + TH('밴더 수수료') + TH('카드수수료') + TH('쿠폰') + TH('제품원가') + TH('관리');
   h += '</tr></thead><tbody>';
   rows.forEach(r => {
     const c = _cpCalc(r);
@@ -267,9 +402,16 @@ function _cpRenderTable() {
     const TD = (v,extra) => '<td style="padding:8px;text-align:center;border-bottom:1px solid #f1f5f9;' + (extra||'') + '">' + v + '</td>';
     const sub = (base,vat,lbl) => _cpWon(base) + '<div style="font-size:9.5px;color:#94a3b8;margin-top:1px">' + (lbl||'부가세') + ' ' + _cpWon(vat) + '</div>';
     h += '<tr>';
-    h += TD('<div style="max-width:138px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 auto"><span onclick="openCpDetail(' + r.id + ')" style="color:#1e40af;font-weight:700;cursor:pointer" title="' + _cpEsc(_cpTitle(r)) + '">' + _cpEsc(_cpTitle(r)) + '</span></div>', 'position:sticky;left:0;z-index:3;width:150px;min-width:150px;max-width:150px;background:#fff');
-    h += TD(_cpWon(c.hsRevenue) + '<div style="font-size:11.5px;color:#e11d48;font-weight:700;margin-top:2px">달성률 ' + _cpPct(c.achieveRate) + '</div>', 'position:sticky;left:150px;z-index:3;width:124px;min-width:124px;max-width:124px;background:#fff');
-    h += TD('<b>' + _cpWon(c.actualRevenue) + '</b><div style="font-size:11.5px;color:#0369a1;font-weight:700;margin-top:2px">전환율 ' + _cpPct(r.convRate) + '</div>', 'background:#e0f2fe;position:sticky;left:274px;z-index:3;width:120px;min-width:120px;max-width:120px');
+    // v2.3.1015: 대표 구성 썸네일을 제목 왼쪽에, 구성을 제목 밑에 — 표에서 한눈에 보이게
+    const _mini = _cpThumbMini(r.thumb, 34, _cpTitle(r));
+    h += TD('<div style="display:flex;align-items:center;gap:7px;text-align:left">'
+      + (_mini || '<div style="width:34px;height:34px;border-radius:7px;border:1px dashed #e2e8f0;background:#f8fafc;flex-shrink:0"></div>')
+      + '<div style="min-width:0;flex:1">'
+      + '<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span onclick="openCpDetail(' + r.id + ')" style="color:#1e40af;font-weight:700;cursor:pointer" title="' + _cpAttr(_cpTitle(r)) + '">' + _cpEsc(_cpTitle(r)) + '</span></div>'
+      + (r.composition ? ('<div title="' + _cpAttr(r.composition) + '" style="font-size:10.5px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px">' + _cpEsc(r.composition) + '</div>') : '')
+      + '</div></div>', 'position:sticky;left:0;z-index:3;width:190px;min-width:190px;max-width:190px;background:#fff');
+    h += TD(_cpWon(c.hsRevenue) + '<div style="font-size:11.5px;color:#e11d48;font-weight:700;margin-top:2px">달성률 ' + _cpPct(c.achieveRate) + '</div>', 'position:sticky;left:190px;z-index:3;width:124px;min-width:124px;max-width:124px;background:#fff');
+    h += TD('<b>' + _cpWon(c.actualRevenue) + '</b><div style="font-size:11.5px;color:#0369a1;font-weight:700;margin-top:2px">전환율 ' + _cpPct(r.convRate) + '</div>', 'background:#e0f2fe;position:sticky;left:314px;z-index:3;width:120px;min-width:120px;max-width:120px');
     h += '<td style="padding:8px;text-align:center;border-bottom:1px solid #f1f5f9;background:#fffbeb;font-weight:800;width:120px;min-width:120px;max-width:120px;color:' + (posS?'#15803d':'#dc2626') + '">' + _cpWon(c.settlement) + '</td>';
     h += '<td style="padding:8px;text-align:center;border-bottom:1px solid #f1f5f9;background:#fffbeb;font-weight:800;width:68px;min-width:68px;max-width:68px;color:' + (posR?'#15803d':'#dc2626') + '">' + _cpPct(c.profitRate) + '</td>';
     h += TD(_cpWon(r.targetCost));
@@ -278,7 +420,11 @@ function _cpRenderTable() {
     const _setLine = (v, sub2) => '<div style="line-height:1.4">' + v
       + (sub2 ? '<div style="font-size:11px;color:#64748b;font-weight:600">' + sub2 + '</div>' : '') + '</div>';
     if (c.sets && c.sets.length) {
-      h += TD(c.sets.map(s2 => _setLine(_cpWon(s2.price), s2.no + '번 ' + _cpEsc(s2.name || '세트'))).join(''));
+      // v2.3.1015: 세트 썸네일을 판매가 옆에
+      h += TD(c.sets.map(s2 => '<div style="display:flex;align-items:center;gap:6px;justify-content:center;line-height:1.4">'
+        + _cpThumbMini(s2.thumb, 28, s2.no + '번 ' + (s2.name || '세트'))
+        + '<div style="text-align:left">' + _cpWon(s2.price)
+        + '<div style="font-size:11px;color:#64748b;font-weight:600">' + s2.no + '번 ' + _cpEsc(s2.name || '세트') + '</div></div></div>').join(''));
       h += TD(c.sets.map(s2 => _setLine('<b>' + s2.qty.toLocaleString() + '개</b>', s2.no + '번')).join(''));
       h += TD(c.sets.map(s2 => _setLine('<b>' + s2.sold.toLocaleString() + '개</b>', s2.no + '번')).join(''), 'background:#e0f2fe');
     } else {
@@ -291,6 +437,8 @@ function _cpRenderTable() {
     h += TD(sub(c.insertFee, c.insertVat));
     h += TD(_cpWon(c.hsComm) + '<div style="font-size:9.5px;color:#94a3b8;margin-top:1px">부가세 포함</div>');
     h += TD(_cpWon(c.vendorComm) + '<div style="font-size:9.5px;color:#94a3b8;margin-top:1px">부가세 포함</div>');
+    h += TD(_cpWon(c.cardFee) + '<div style="font-size:9.5px;color:#94a3b8;margin-top:1px">' + _cpPct(r.cardFeePct) + ' · 부가세 포함</div>');
+    h += TD(_cpWon(c.coupon) + '<div style="font-size:9.5px;color:#94a3b8;margin-top:1px">부가세 포함</div>');
     h += TD(sub(c.cogs, c.cogsVat));
     h += TD('<div style="display:flex;flex-direction:column;gap:2px;align-items:center"><button onclick="openCpModal(' + r.id + ')" style="background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;padding:1px 7px;border-radius:4px;font-size:10px;font-weight:700;cursor:pointer;line-height:1.5">✏️</button><button onclick="copyCpRow(' + r.id + ')" title="이 행을 복사해 새 행 추가" style="background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;padding:1px 7px;border-radius:4px;font-size:10px;font-weight:700;cursor:pointer;line-height:1.5">📋</button></div>');
     h += '</tr>';
@@ -922,6 +1070,13 @@ function openCpModal(id) {
   _cpEditId = id;
   const r = (id != null && _cpData) ? (_cpData.rows||[]).find(x => x && String(x.id) === String(id)) : null;
   _cpModalCh = r ? (r.channelType||'homeshopping') : _cpCurrentSub;
+  /* v2.3.1015: 썸네일 초안은 **창을 열 때마다** 행에서 다시 씨를 뿌린다.
+     약국·수출 분기보다 앞에서 비워야 앞서 열었던 홈쇼핑 행의 사진이 새 행에 새지 않는다. */
+  window._CP_THUMBS = {
+    main: (r && r.thumb) || null,
+    s1: (r && Array.isArray(r.sets) && r.sets[0] && r.sets[0].thumb) || null,
+    s2: (r && Array.isArray(r.sets) && r.sets[1] && r.sets[1].thumb) || null
+  };
   if (_cpModalCh === 'pharmacy') { _cpOpenModalPharmacy(id, r); return; }
   if (_cpModalCh === 'export') { _cpOpenModalExport(id, r); return; }
   const g = (f,d) => (r && r[f] != null && r[f] !== '') ? r[f] : (d==null?'':d);
@@ -993,8 +1148,12 @@ function openCpModal(id) {
     return '<div style="grid-column:1/-1;border:1px solid ' + (n===1?'#bae6fd':'#e2e8f0') + ';background:' + (n===1?'#f0f9ff':'#fafafa') + ';border-radius:10px;padding:12px 14px">'
       + '<div style="font-size:12.5px;font-weight:800;color:#0c4a6e;margin-bottom:9px">' + n + '번 세트'
       + (n===2 ? '<span style="font-size:11px;font-weight:600;color:#94a3b8;margin-left:6px">선택 — 비워 두면 계산에서 빠집니다</span>' : '') + '</div>'
-      + '<div style="margin-bottom:9px"><label style="display:block;font-size:11px;font-weight:700;color:#475569;margin-bottom:3px">제품 선택</label>'
+      + '<div style="display:flex;gap:11px;align-items:flex-end;margin-bottom:9px">'
+      + '<div style="flex-shrink:0"><label style="display:block;font-size:11px;font-weight:700;color:#475569;margin-bottom:3px">' + n + '번 세트 사진</label>'
+      + _cpThumbBoxHtml('s' + n, 48, '올리기') + '</div>'
+      + '<div style="flex:1;min-width:0"><label style="display:block;font-size:11px;font-weight:700;color:#475569;margin-bottom:3px">제품 선택</label>'
       + '<select id="cp-s' + n + '-prod" onchange="_cpSetProductChange(' + n + ')" style="width:100%;border:1px solid #cbd5e1;border-radius:7px;padding:7px 9px;font-size:12.5px">' + opts + '</select></div>'
+      + '</div>'
       + '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:9px">'
       + numFld('price', '판매가', st.price, '원')
       + numFld('cogs', '제품원가 COGS', st.cogs, '원')
@@ -1019,6 +1178,14 @@ function openCpModal(id) {
     + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:11px">'
     // v2.3.728: 채널명 + 회차 → 한 칸 ('롯데홈쇼핑 1차')
     + '<div style="grid-column:1/-1">' + fld('채널 · 회차', 'cp-m-name', _cpTitle(r) === '-' ? '' : _cpTitle(r), '', {}) + '</div>'
+    // v2.3.1015: 대표 구성 — 사진과 구성을 나란히 둬 한눈에 보이게 (사용자 지시 2026-12-23)
+    + '<div style="grid-column:1/-1;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;background:#fafafa;display:flex;gap:13px;align-items:flex-start">'
+    + '<div style="flex-shrink:0"><label style="display:block;font-size:11px;font-weight:700;color:#475569;margin-bottom:3px">대표 구성 사진</label>'
+    + _cpThumbBoxHtml('main', 62, '사진 올리기') + '</div>'
+    + '<div style="flex:1;min-width:0"><label style="display:block;font-size:11px;font-weight:700;color:#475569;margin-bottom:3px">구성</label>'
+    + '<textarea id="cp-m-composition" rows="3" oninput="_cpModalLive()" placeholder="예: 글로우샷 120,000 본품 2개 + 리필 1개 + 파우치" '
+    + 'style="width:100%;border:1px solid #cbd5e1;border-radius:7px;padding:7px 9px;font-size:12.5px;outline:none;resize:vertical;font-family:inherit;line-height:1.6">'
+    + _cpEsc(g('composition')) + '</textarea></div></div>'
     + fld('구좌 목표 비용', 'cp-m-targetCost', g('targetCost',0), '원', {type:'number'})
     + fld('전환율', 'cp-m-convRate', g('convRate',70), '%', {type:'number'})
     + setBlock(1) + setBlock(2)
@@ -1027,9 +1194,12 @@ function openCpModal(id) {
     + fld('인서트 비용', 'cp-m-insertFee', g('insertFee',0), '원', {type:'number'})
     + fld('홈쇼핑 수수료', 'cp-m-hsCommPct', g('hsCommPct',12), '%', {type:'number'})
     + fld('밴더 수수료', 'cp-m-vendorCommPct', g('vendorCommPct',4), '%', {type:'number'})
+    // v2.3.1015: 둘 다 **부가세 포함** 값으로 받아 순이익에서 ÷1.1 로 뺀다
+    + fld('카드수수료 <span style="font-weight:600;color:#94a3b8">부가세 포함</span>', 'cp-m-cardFeePct', g('cardFeePct',0), '%', {type:'number'})
+    + fld('쿠폰 (총액) <span style="font-weight:600;color:#94a3b8">부가세 포함</span>', 'cp-m-coupon', g('coupon',0), '원', {type:'number'})
     + fld('비고', 'cp-m-note', g('note'), '', {})
     + '</div>'
-    + '<div style="font-size:10.5px;color:#94a3b8;margin-top:10px;line-height:1.7">· <b style="color:#475569">자동</b>: 완제품 품목정보의 실제 판매가·BOM 원가를 자동 사용 (수정 불가, 품목정보 변경 시 즉시 반영)<br>· <b style="color:#475569">수동</b>: 빈칸에 직접 입력 (품목정보 변경에 영향받지 않음)</div>'
+    + '<div style="font-size:10.5px;color:#94a3b8;margin-top:10px;line-height:1.7">· <b style="color:#475569">카드수수료·쿠폰</b>은 부가세 포함 금액으로 적습니다 — 순이익에서 ÷1.1 한 공급가로 차감됩니다<br>· <b style="color:#475569">자동</b>: 완제품 품목정보의 실제 판매가·BOM 원가를 자동 사용 (수정 불가, 품목정보 변경 시 즉시 반영)<br>· <b style="color:#475569">수동</b>: 빈칸에 직접 입력 (품목정보 변경에 영향받지 않음)</div>'
     + '<div id="cp-m-live" style="margin-top:12px;background:#fffbeb;border:1px solid #fde68a;border-radius:9px;padding:11px 14px;display:flex;gap:24px;align-items:center;flex-wrap:wrap"></div>'
     + '</div>'
     + '<div style="padding:13px 20px;border-top:1px solid #f1f5f9;display:flex;justify-content:flex-end;gap:8px">'
@@ -1187,7 +1357,10 @@ function _cpReadModal() {
       price: _cpNum('cp-s' + n + '-price'), priceMode: _cpModeOf('cp-s' + n + '-price'),
       cogs: _cpNum('cp-s' + n + '-cogs'), cogsMode: _cpModeOf('cp-s' + n + '-cogs'),
       qty: _cpNum('cp-s' + n + '-qty'),
+      thumb: _cpThumbState()['s' + n] || null,   // v2.3.1015
     };
+    /* ⚠ 사진만 올린 빈 세트는 넣지 않는다 — 금액이 0 인 세트가 표·계산에 끼면 어긋난다.
+       사진은 제품·판매가·수량 중 하나가 있어야 함께 저장된다. */
     return (st.itemId || st.price > 0 || st.qty > 0) ? st : null;
   };
   const _sets = [readSet(1), readSet(2)].filter(Boolean);
@@ -1195,6 +1368,9 @@ function _cpReadModal() {
     name: (document.getElementById('cp-m-name')||{}).value || '',
     round: '',                       // v2.3.728: 회차는 이름에 함께 적는다
     sets: _sets,
+    // v2.3.1015: 대표 구성 사진·구성
+    thumb: _cpThumbState().main || null,
+    composition: (document.getElementById('cp-m-composition')||{}).value || '',
     targetCost: _cpNum('cp-m-targetCost'),
     convRate: _cpNum('cp-m-convRate'),
     specialFee: _cpNum('cp-m-specialFee'),
@@ -1202,6 +1378,8 @@ function _cpReadModal() {
     insertFee: _cpNum('cp-m-insertFee'),
     hsCommPct: _cpNum('cp-m-hsCommPct'),
     vendorCommPct: _cpNum('cp-m-vendorCommPct'),
+    cardFeePct: _cpNum('cp-m-cardFeePct'),   // v2.3.1015 (부가세 포함)
+    coupon: _cpNum('cp-m-coupon'),           // v2.3.1015 (부가세 포함, 총액)
     note: (document.getElementById('cp-m-note')||{}).value || ''
   };
 }
@@ -1350,10 +1528,15 @@ function openCpDetail(id) {
   };
   const sect = (t) => '<div style="font-size:11.5px;font-weight:800;color:#0369a1;margin:14px 0 4px">' + t + '</div>';
   ov.innerHTML = '<div onclick="event.stopPropagation()" style="background:#fff;border-radius:14px;width:480px;max-width:96vw;box-shadow:0 18px 50px rgba(0,0,0,.3);overflow:hidden">'
-    + '<div style="display:flex;align-items:center;justify-content:space-between;padding:15px 20px;background:linear-gradient(135deg,#e0f2fe,#bae6fd)">'
-    + '<div><div style="font-size:15px;font-weight:800;color:#0c4a6e">' + _cpEsc(_cpTitle(r)) + '</div>'
-    + '<div style="font-size:11.5px;color:#0369a1;margin-top:2px">' + ((r.channelType==='pharmacy')?'💊 약국 판매':'📺 홈쇼핑 판매') + '</div></div>'
-    + '<button onclick="closeCpDetail()" style="background:rgba(255,255,255,.5);border:none;width:26px;height:26px;border-radius:7px;cursor:pointer;font-size:14px;color:#0c4a6e">✕</button>'
+    // v2.3.1015: 대표 구성 사진은 제목 오른쪽, 구성은 제목 밑 — 둘이 한눈에 들어오게
+    //   구성이 길어져도 ✕ 가 밀리지 않게 align-items 를 flex-start 로 바꿨다
+    + '<div style="display:flex;align-items:flex-start;justify-content:space-between;padding:15px 20px;background:linear-gradient(135deg,#e0f2fe,#bae6fd)">'
+    + '<div style="min-width:0;flex:1"><div style="font-size:15px;font-weight:800;color:#0c4a6e">' + _cpEsc(_cpTitle(r)) + '</div>'
+    + '<div style="font-size:11.5px;color:#0369a1;margin-top:2px">' + ((r.channelType==='pharmacy')?'💊 약국 판매':'📺 홈쇼핑 판매') + '</div>'
+    + (r.composition ? ('<div style="font-size:11.5px;color:#075985;margin-top:5px;line-height:1.55;white-space:pre-wrap;word-break:break-word">' + _cpEsc(r.composition) + '</div>') : '')
+    + '</div>'
+    + (_cpThumbUrl(r.thumb) ? ('<div style="margin:0 10px;flex-shrink:0">' + _cpThumbMini(r.thumb, 58, _cpTitle(r)) + '</div>') : '')
+    + '<button onclick="closeCpDetail()" style="background:rgba(255,255,255,.5);border:none;width:26px;height:26px;border-radius:7px;cursor:pointer;font-size:14px;color:#0c4a6e;flex-shrink:0;align-self:flex-start">✕</button>'
     + '</div>'
     + '<div style="padding:16px 20px;max-height:68vh;overflow-y:auto">'
     + line('예상 순이익 (부가세 제외)', _cpWon(c.settlement), {hi:true, color:(c.settlement>=0?'#15803d':'#dc2626')})
@@ -1367,7 +1550,9 @@ function openCpDetail(id) {
     + line('예상 실매출', _cpWon(c.actualRevenue))
     // v2.3.723: 세트가 있으면 제품별로 나눠 보여준다
     + ((c.sets && c.sets.length)
-        ? c.sets.map(st => line(st.no + '번 제품 판매가' + (st.name ? ' — ' + _cpEsc(st.name) : ''),
+        // v2.3.1015: 세트 썸네일을 그 세트 줄 안에 (사용자 지시 2026-12-23)
+        ? c.sets.map(st => line(st.no + '번 제품 판매가' + (st.name ? ' — ' + _cpEsc(st.name) : '')
+            + (_cpThumbUrl(st.thumb) ? ('<span style="margin-left:7px">' + _cpThumbMini(st.thumb, 26, st.no + '번 ' + (st.name||'세트')) + '</span>') : ''),
             _cpWon(st.price)
             + '<span style="color:#64748b;font-weight:600;margin-left:8px">− 원가 ' + _cpWon(st.cogsUnit) + '</span>'
             + '<button id="cp-bombtn-' + st.no + '" onclick="_cpToggleBom(' + st.no + ')" style="margin-left:8px;background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;border-radius:6px;padding:2px 9px;font-size:11px;font-weight:700;cursor:pointer">BOM ▼</button>')
@@ -1386,6 +1571,8 @@ function openCpDetail(id) {
     + line('인서트비 부가세', _cpWon(c.insertVat))
     + line('홈쇼핑 수수료 (' + _cpPct(r.hsCommPct) + ', 부가세 포함)', _cpWon(c.hsComm))
     + line('밴더 수수료 (' + _cpPct(r.vendorCommPct) + ', 부가세 포함)', _cpWon(c.vendorComm))
+    + line('카드수수료 (' + _cpPct(r.cardFeePct) + ', 부가세 포함)', _cpWon(c.cardFee))
+    + line('쿠폰 (부가세 포함)', _cpWon(c.coupon))
     + line('제품원가' + (prod?(' — '+_cpEsc(prod.name)):''), _cpWon(c.cogs))
     + line('제품원가 부가세', _cpWon(c.cogsVat))
     + (r.note ? (sect('비고') + '<div style="font-size:12px;color:#475569;padding:4px 0">' + _cpEsc(r.note) + '</div>') : '')
