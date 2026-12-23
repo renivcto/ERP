@@ -470,7 +470,7 @@ function _cpRenderTable() {
       + (_mini || '<div style="width:34px;height:34px;border-radius:7px;border:1px dashed #e2e8f0;background:#f8fafc;flex-shrink:0"></div>')
       + '<div style="min-width:0;flex:1">'
       + '<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span onclick="openCpDetail(' + r.id + ')" style="color:#1e40af;font-weight:700;cursor:pointer" title="' + _cpAttr(_cpTitle(r)) + '">' + _cpEsc(_cpTitle(r)) + '</span></div>'
-      + /* v2.3.1017: 구성은 **자르지 않는다**(사용자 지시 2026-12-23) — 종전 ellipsis·nowrap 을
+      /* v2.3.1017: 구성은 **자르지 않는다**(사용자 지시 2026-12-23) — 종전 ellipsis·nowrap 을
          걷어내고 줄바꿈을 허용한다. 길면 줄이 늘어 행이 높아지는데, 그게 '모두 보이게' 의 값이다.
          word-break 은 긴 토막(URL·붙여쓴 글)이 칸 밖으로 삐져나가지 않게 한다. */
       + (r.composition ? ('<div title="' + _cpAttr(r.composition) + '" style="font-size:10.5px;color:#64748b;white-space:pre-wrap;word-break:break-word;line-height:1.45;margin-top:2px">' + _cpEsc(r.composition) + '</div>') : '')
