@@ -197,6 +197,65 @@ function _cpSetsOf(r) {
   return (Array.isArray(r && r.sets) ? r.sets : [])
     .filter(st => st && (st.itemId || (Number(st.qty)||0) > 0 || (Number(st.price)||0) > 0));
 }
+/* ═══════════════════════════════════════════════════════════════════
+   ⚖️ 손익분기 — "최소 몇 개를 팔아야 마이너스가 안 나나" (v2.3.1016)
+   사용자 지시 2026-12-23.
+
+   수량과 **무관한 고정비**: 특약금 · 게스트비 · 인서트비 · 쿠폰÷1.1
+   한 개 팔 때마다 남는 돈(공헌이익):
+     cm = 판매가 × (1 − (홈쇼핑% + 밴더% + 카드%)/100) ÷ 1.1 − 제품원가
+   (수수료 셋은 부가세 포함이라 ÷1.1, 제품원가는 이미 공급가 — _cpCalc 와 같은 취급)
+
+   🚨 세트가 둘이면 답이 **하나로 안 나온다** — 1번을 더 팔지 2번을 더 팔지에 따라
+   달라진다. 그래서 **지금 적어 둔 목표 수량의 비율을 그대로 두고** 양쪽을 같은
+   비율로 줄여 순이익이 0 이 되는 지점을 찾는다. '이 구성 그대로 몇 개' 라는
+   질문의 답이다. 비율은 **목표 주문 수량(qty)** 으로 잡는다 — 전환율이 바뀌어도
+   구성비는 그대로여야 하기 때문이다.
+
+   ⚠ 올림이다. '최소 몇 개' 는 내림하면 마이너스가 난다.
+   ⚠ 세트별로 올린 뒤 더한다 — 합계를 따로 올리면 두 숫자가 어긋난다.
+   ═══════════════════════════════════════════════════════════════════ */
+function _cpBreakEven(r, c) {
+  if (!r || !c) return { state: 'none' };
+  const conv = (Number(r.convRate)||0) / 100;
+  const feePct = (Number(r.hsCommPct)||0) + (Number(r.vendorCommPct)||0) + (Number(r.cardFeePct)||0);
+  const keep = 1 - feePct / 100;              // 수수료를 떼고 남는 비율
+  const fixed = (Number(r.specialFee)||0) + (Number(r.guestFee)||0) + (Number(r.insertFee)||0)
+              + (Number(r.coupon)||0) / 1.1;  // 쿠폰은 부가세 포함 입력값
+  let rows;
+  if (c.sets && c.sets.length) {
+    rows = c.sets.map(s => ({ no: s.no, name: s.name, price: s.price, qty: Number(s.qty)||0,
+                              cm: s.price * keep / 1.1 - s.cogsUnit }));
+  } else {
+    const p = _cpLivePrice(r);
+    rows = [{ no: 0, name: '', price: p, qty: Number(c.orderQty)||0,
+              cm: p * keep / 1.1 - _cpLiveCost(r) }];
+  }
+  const totQty = rows.reduce((a, x) => a + x.qty, 0);
+  if (!(totQty > 0)) return { state: 'none' };            // 수량이 없어 구성비를 모른다
+  const w = x => x.qty / totQty;
+  const avgCm = rows.reduce((a, x) => a + x.cm * w(x), 0); // 이 구성으로 한 개 팔 때 남는 돈
+  // 고정비가 없으면 한 개만 팔아도 플러스다(공헌이익이 양수라면)
+  if (!(fixed > 0)) {
+    return { state: 'ok', avgCm, fixed: 0, sets: rows.map(x => ({ no:x.no, name:x.name, sold:0 })),
+             needSold: 0, needOrderQty: 0, needRevenue: 0 };
+  }
+  // 🚨 팔수록 손해면 아무리 팔아도 플러스가 안 된다 — 수량으로 답할 수 없다
+  if (!(avgCm > 0)) return { state: 'never', avgCm, fixed };
+  const raw = fixed / avgCm;                               // 필요한 '실판매' 수량
+  const sets = rows.map(x => ({ no: x.no, name: x.name, sold: Math.ceil(raw * w(x)) }));
+  const needSold = sets.reduce((a, x) => a + x.sold, 0);
+  const avgPrice = rows.reduce((a, x) => a + x.price * w(x), 0);
+  const needOrderQty = conv > 0 ? Math.ceil(needSold / conv) : 0;
+  return { state: 'ok', avgCm, fixed, sets, needSold, needOrderQty,
+           needRevenue: needOrderQty * avgPrice };
+}
+/* 지금 계획이 손익분기를 넘는가 — 넘으면 여유, 모자라면 부족 (양수/음수) */
+function _cpBreakEvenGap(c, be) {
+  if (!be || be.state !== 'ok') return null;
+  return Math.round(Number(c.soldQty)||0) - be.needSold;
+}
+
 // 수익 계산 엔진
 function _cpCalc(r) {
   const targetCost = Number(r.targetCost)||0;
@@ -394,7 +453,10 @@ function _cpRenderTable() {
   // 순이익 / 수익률 — 비스티키 (자연 흐름 위치)
   h += TH('예상 순이익<span style="cursor:help;color:#0ea5e9;font-weight:700;font-size:10px;margin-left:1px;vertical-align:super" title="순이익 = 부가세 제외(공급가) 기준 순이익&#10;&#10;= 실제매출 ÷ 1.1&#10;  - 특약금&#10;  - 게스트비&#10;  - 인서트비&#10;  - 홈쇼핑수수료 ÷ 1.1&#10;  - 밴더수수료 ÷ 1.1&#10;  - 카드수수료 ÷ 1.1&#10;  - 쿠폰 ÷ 1.1&#10;  - 제품원가&#10;&#10;※ 홈쇼핑·밴더·카드수수료와 쿠폰은 부가세 포함 입력값 → ÷1.1&#10;※ 특약금·게스트비·인서트비·제품원가는 이미 공급가(부가세 별도) 입력값">ⓘ</span><div style="font-size:9px;color:#b45309;font-weight:600;margin-top:1px">부가세 제외</div>','background:#fffbeb;border-bottom-color:#fde68a;width:120px;min-width:120px;max-width:120px');
   h += TH('예상 수익률<div style="font-size:9px;color:#b45309;font-weight:600;margin-top:1px">부가세 제외</div>','background:#fffbeb;border-bottom-color:#fde68a;width:68px;min-width:68px;max-width:68px');
-  h += TH('구좌 목표 비용') + TH('판매가') + TH('목표 주문 수량') + TH('예상 실판매 수량','background:#e0f2fe') + TH('특약금') + TH('게스트비') + TH('인서트비') + TH('홈쇼핑 수수료') + TH('밴더 수수료') + TH('카드수수료') + TH('쿠폰') + TH('제품원가') + TH('관리');
+  h += TH('구좌 목표 비용') + TH('판매가') + TH('목표 주문 수량') + TH('예상 실판매 수량','background:#e0f2fe')
+    // v2.3.1016: 손익분기 — '예상' 바로 옆에 둬야 넘는지 못 넘는지 한눈에 비교된다
+    + TH('최소 판매 수량<span style="cursor:help;color:#0ea5e9;font-weight:700;font-size:10px;margin-left:1px;vertical-align:super" title="순이익이 0 이 되는 실판매 수량 (이만큼은 팔아야 마이너스가 안 납니다)&#10;&#10;고정비 = 특약금 + 게스트비 + 인서트비 + 쿠폰÷1.1&#10;한 개당 남는 돈 = 판매가 × (1 − (홈쇼핑% + 밴더% + 카드%)/100) ÷ 1.1 − 제품원가&#10;최소 수량 = 고정비 ÷ 한 개당 남는 돈&#10;&#10;※ 세트가 둘이면 지금 적어 둔 목표 수량의 비율을 그대로 두고 계산합니다&#10;※ 올림 — 내림하면 마이너스가 납니다">ⓘ</span><div style="font-size:9px;color:#047857;font-weight:600;margin-top:1px">손익분기</div>','background:#ecfdf5;border-bottom-color:#a7f3d0')
+    + TH('특약금') + TH('게스트비') + TH('인서트비') + TH('홈쇼핑 수수료') + TH('밴더 수수료') + TH('카드수수료') + TH('쿠폰') + TH('제품원가') + TH('관리');
   h += '</tr></thead><tbody>';
   rows.forEach(r => {
     const c = _cpCalc(r);
@@ -432,6 +494,23 @@ function _cpRenderTable() {
       h += TD(Math.round(c.orderQty).toLocaleString() + '개');
       h += TD(Math.round(c.soldQty).toLocaleString() + '개', 'background:#e0f2fe');
     }
+    // v2.3.1016: 최소 판매 수량 (손익분기)
+    const be = _cpBreakEven(r, c), gap = _cpBreakEvenGap(c, be);
+    h += TD(
+      be.state === 'ok'
+        ? ('<b style="font-size:13px;color:#047857">' + be.needSold.toLocaleString() + '개</b>'
+           + ((be.sets && be.sets.length > 1)
+               ? ('<div style="font-size:11px;color:#64748b;font-weight:600;margin-top:1px">'
+                  + be.sets.map(s2 => s2.no + '번 ' + s2.sold.toLocaleString()).join(' · ') + '</div>')
+               : '')
+           + (gap == null ? '' : ('<div style="font-size:10.5px;font-weight:700;margin-top:2px;color:'
+               + (gap >= 0 ? '#15803d' : '#dc2626') + '">'
+               + (gap >= 0 ? ('✓ 여유 ' + gap.toLocaleString() + '개') : ('⚠ ' + Math.abs(gap).toLocaleString() + '개 모자람'))
+               + '</div>')))
+        : (be.state === 'never'
+            ? '<span style="color:#dc2626;font-weight:700;font-size:11.5px">달성 불가</span><div style="font-size:9.5px;color:#94a3b8;margin-top:1px">팔수록 손해</div>'
+            : '<span style="color:#cbd5e1">-</span>'),
+      'background:#ecfdf5');
     h += TD(sub(c.specialFee, c.specialVat));
     h += TD(sub(c.guestFee, c.guestVat));
     h += TD(sub(c.insertFee, c.insertVat));
@@ -1389,7 +1468,8 @@ function _cpModalLive() {
   if (!box) return;
   if (_cpModalCh === 'pharmacy') { _cpModalLivePharmacy(box); return; }
   if (_cpModalCh === 'export') { _cpModalLiveExport(box); return; }
-  const c = _cpCalc(_cpReadModal());
+  const _mRow = _cpReadModal();   // v2.3.1016: 손익분기도 같이 쓰므로 한 번만 읽는다
+  const c = _cpCalc(_mRow);
   box.innerHTML = '<div><span style="font-size:11px;color:#92400e;font-weight:700">순이익</span> '
     + '<b style="font-size:16px;color:' + (c.settlement>=0?'#15803d':'#dc2626') + '">' + _cpWon(c.settlement) + '</b></div>'
     + '<div><span style="font-size:11px;color:#92400e;font-weight:700">수익률</span> '
@@ -1399,6 +1479,16 @@ function _cpModalLive() {
     + '방송 주문 <b>' + _cpWon(c.hsRevenue) + '</b> · 달성률 <b>' + _cpPct(c.achieveRate) + '</b><br>'
     + '예상 실매출 <b>' + _cpWon(c.actualRevenue) + '</b>'
     + ((c.sets && c.sets.length) ? ' · 실주문 예상 ' + c.sets.map(x => x.no + '번 <b>' + x.sold.toLocaleString() + '개</b>').join(' / ') : '')
+    // v2.3.1016: 손익분기도 적으면서 바로 보이게
+    + (function(){
+        const be = _cpBreakEven(_mRow, c), gap = _cpBreakEvenGap(c, be);
+        if (be.state === 'never') return '<br><span style="color:#b91c1c;font-weight:700">⚠ 팔수록 손해 — 아무리 팔아도 마이너스입니다</span>';
+        if (be.state !== 'ok') return '';
+        return '<br>최소 판매 <b style="color:#047857">' + be.needSold.toLocaleString() + '개</b>'
+          + ((be.sets && be.sets.length > 1) ? ' (' + be.sets.map(s2 => s2.no + '번 ' + s2.sold.toLocaleString()).join(' / ') + ')' : '')
+          + (gap == null ? '' : ('<b style="margin-left:8px;color:' + (gap >= 0 ? '#15803d' : '#dc2626') + '">'
+              + (gap >= 0 ? '✓ 여유 ' + gap.toLocaleString() + '개' : '⚠ ' + Math.abs(gap).toLocaleString() + '개 모자람') + '</b>'));
+      })()
     + '</div>';
 }
 function saveCpRow() {
@@ -1562,6 +1652,28 @@ function openCpDetail(id) {
         : line('판매가', _cpWon(_cpLivePrice(r)))
           + line('목표 판매수량', Math.round(c.orderQty).toLocaleString() + '개')
           + line('예상 실판매 수량', Math.round(c.soldQty).toLocaleString() + '개'))
+    // v2.3.1016: 최소 판매 수량 (손익분기) — '예상 실판매' 바로 밑에서 비교되게
+    + (function(){
+        const be = _cpBreakEven(r, c), gap = _cpBreakEvenGap(c, be);
+        if (be.state === 'never') {
+          return sect('⚖️ 손익분기')
+            + line('최소 판매 수량', '<span style="color:#dc2626">달성 불가 — 한 개 팔 때마다 ' + _cpWon(-be.avgCm) + ' 손해</span>');
+        }
+        if (be.state !== 'ok') return '';
+        return sect('⚖️ 손익분기 — 이만큼은 팔아야 마이너스가 안 납니다')
+          + line('한 개당 남는 돈 (공헌이익)', _cpWon(be.avgCm))
+          + line('고정비 (특약금 + 게스트비 + 인서트비 + 쿠폰÷1.1)', _cpWon(be.fixed))
+          + ((be.sets && be.sets.length > 1)
+              ? be.sets.map(s2 => line(s2.no + '번 최소 판매 수량' + (s2.name ? ' — ' + _cpEsc(s2.name) : ''),
+                                       s2.sold.toLocaleString() + '개')).join('')
+              : '')
+          + line('<b>최소 판매 수량 (합계)</b>', '<b>' + be.needSold.toLocaleString() + '개</b>')
+          + (be.needOrderQty ? line('그러려면 주문 수량', be.needOrderQty.toLocaleString() + '개 (전환율 ' + _cpPct(r.convRate) + ')') : '')
+          + (be.needRevenue ? line('그러려면 방송 주문 금액', _cpWon(be.needRevenue)) : '')
+          + (gap == null ? '' : line('지금 계획 대비',
+              (gap >= 0 ? '✓ 여유 ' + gap.toLocaleString() + '개' : '⚠ ' + Math.abs(gap).toLocaleString() + '개 모자람'),
+              {color: (gap >= 0 ? '#15803d' : '#dc2626')}));
+      })()
     + sect('지출')
     + line('특약금', _cpWon(c.specialFee))
     + line('특약 부가세', _cpWon(c.specialVat))
