@@ -466,7 +466,7 @@ function _cpRenderTable() {
     h += '<tr>';
     // v2.3.1015: 대표 구성 썸네일을 제목 왼쪽에, 구성을 제목 밑에 — 표에서 한눈에 보이게
     const _mini = _cpThumbMini(r.thumb, 34, _cpTitle(r));
-    h += TD('<div style="display:flex;align-items:flex-start;gap:7px;text-align:left">'
+    h += TD('<div style="display:flex;align-items:center;gap:7px;text-align:left">'
       + (_mini || '<div style="width:34px;height:34px;border-radius:7px;border:1px dashed #e2e8f0;background:#f8fafc;flex-shrink:0"></div>')
       + '<div style="min-width:0;flex:1">'
       + '<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span onclick="openCpDetail(' + r.id + ')" style="color:#1e40af;font-weight:700;cursor:pointer" title="' + _cpAttr(_cpTitle(r)) + '">' + _cpEsc(_cpTitle(r)) + '</span></div>'
