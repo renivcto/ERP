@@ -498,18 +498,19 @@ function _cpRenderTable() {
       h += TD(Math.round(c.soldQty).toLocaleString() + '개', 'background:#e0f2fe');
     }
     // v2.3.1016: 최소 판매 수량 (손익분기)
-    const be = _cpBreakEven(r, c), gap = _cpBreakEvenGap(c, be);
+    /* v2.3.1019: 이 칸은 **합계 + 세트별 수량**만 보여 준다(사용자 지시 2026-12-23).
+       '여유 N개' 는 뺐다 — 여기서는 '몇 개를 팔아야 하나' 만 읽히면 된다.
+       (여유·모자람은 상세 팝업과 입력창 실시간 줄에 그대로 있다.)
+       세트는 한 줄에 몰지 않고 **줄을 나눈다** — 1번·2번이 한눈에 갈린다.
+       ⚠ 주석은 `+` 앞에 둔다. 뒤에 두면 단항 플러스가 되어 NaN 이 찍힌다(v2.3.1017 사고). */
+    const be = _cpBreakEven(r, c);
     h += TD(
       be.state === 'ok'
         ? ('<b style="font-size:13px;color:#047857">' + be.needSold.toLocaleString() + '개</b>'
            + ((be.sets && be.sets.length > 1)
-               ? ('<div style="font-size:11px;color:#64748b;font-weight:600;margin-top:1px">'
-                  + be.sets.map(s2 => s2.no + '번 ' + s2.sold.toLocaleString()).join(' · ') + '</div>')
-               : '')
-           + (gap == null ? '' : ('<div style="font-size:10.5px;font-weight:700;margin-top:2px;color:'
-               + (gap >= 0 ? '#15803d' : '#dc2626') + '">'
-               + (gap >= 0 ? ('✓ 여유 ' + gap.toLocaleString() + '개') : ('⚠ ' + Math.abs(gap).toLocaleString() + '개 모자람'))
-               + '</div>')))
+               ? be.sets.map(s2 => '<div style="font-size:11px;color:#64748b;font-weight:600;margin-top:2px">'
+                   + s2.no + '번 ' + s2.sold.toLocaleString() + '개</div>').join('')
+               : ''))
         : (be.state === 'never'
             ? '<span style="color:#dc2626;font-weight:700;font-size:11.5px">달성 불가</span><div style="font-size:9.5px;color:#94a3b8;margin-top:1px">팔수록 손해</div>'
             : '<span style="color:#cbd5e1">-</span>'),
