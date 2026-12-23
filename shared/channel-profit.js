@@ -448,8 +448,8 @@ function _cpRenderTable() {
   // v2.3.724: 고정 4칸이 넓어 오른쪽 칸들이 밀렸다 — 내용에 맞게 줄인다(회차 40 · 유형 124 · 금액 124 · 실매출 120)
   // v2.3.728: 회차 + 방송 유형 → '채널 · 회차' 한 칸
   // v2.3.1015: 대표 구성 썸네일 + 구성이 들어가 첫 칸이 150 → 190. 뒤 sticky 자리도 같이 밀린다.
-  h += TH('채널 · 회차','position:sticky;left:0;z-index:4;width:250px;min-width:250px;max-width:250px');
-  h += TH('목표 주문 금액','position:sticky;left:250px;z-index:4;width:124px;min-width:124px;max-width:124px') + TH('예상 실매출','background:#e0f2fe;position:sticky;left:374px;z-index:4;width:120px;min-width:120px;max-width:120px');
+  h += TH('채널 · 회차','position:sticky;left:0;z-index:4;width:200px;min-width:200px;max-width:200px');
+  h += TH('목표 주문 금액','position:sticky;left:200px;z-index:4;width:124px;min-width:124px;max-width:124px') + TH('예상 실매출','background:#e0f2fe;position:sticky;left:324px;z-index:4;width:120px;min-width:120px;max-width:120px');
   // 순이익 / 수익률 — 비스티키 (자연 흐름 위치)
   h += TH('예상 순이익<span style="cursor:help;color:#0ea5e9;font-weight:700;font-size:10px;margin-left:1px;vertical-align:super" title="순이익 = 부가세 제외(공급가) 기준 순이익&#10;&#10;= 실제매출 ÷ 1.1&#10;  - 특약금&#10;  - 게스트비&#10;  - 인서트비&#10;  - 홈쇼핑수수료 ÷ 1.1&#10;  - 밴더수수료 ÷ 1.1&#10;  - 카드수수료 ÷ 1.1&#10;  - 쿠폰 ÷ 1.1&#10;  - 제품원가&#10;&#10;※ 홈쇼핑·밴더·카드수수료와 쿠폰은 부가세 포함 입력값 → ÷1.1&#10;※ 특약금·게스트비·인서트비·제품원가는 이미 공급가(부가세 별도) 입력값">ⓘ</span><div style="font-size:9px;color:#b45309;font-weight:600;margin-top:1px">부가세 제외</div>','background:#fffbeb;border-bottom-color:#fde68a;width:120px;min-width:120px;max-width:120px');
   h += TH('예상 수익률<div style="font-size:9px;color:#b45309;font-weight:600;margin-top:1px">부가세 제외</div>','background:#fffbeb;border-bottom-color:#fde68a;width:68px;min-width:68px;max-width:68px');
@@ -466,7 +466,7 @@ function _cpRenderTable() {
     h += '<tr>';
     // v2.3.1015: 대표 구성 썸네일을 제목 왼쪽에, 구성을 제목 밑에 — 표에서 한눈에 보이게
     const _mini = _cpThumbMini(r.thumb, 34, _cpTitle(r));
-    h += TD('<div style="display:flex;align-items:center;gap:7px;text-align:left">'
+    h += TD('<div style="display:flex;align-items:flex-start;gap:7px;text-align:left">'
       + (_mini || '<div style="width:34px;height:34px;border-radius:7px;border:1px dashed #e2e8f0;background:#f8fafc;flex-shrink:0"></div>')
       + '<div style="min-width:0;flex:1">'
       + '<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span onclick="openCpDetail(' + r.id + ')" style="color:#1e40af;font-weight:700;cursor:pointer" title="' + _cpAttr(_cpTitle(r)) + '">' + _cpEsc(_cpTitle(r)) + '</span></div>'
@@ -474,9 +474,9 @@ function _cpRenderTable() {
          걷어내고 줄바꿈을 허용한다. 길면 줄이 늘어 행이 높아지는데, 그게 '모두 보이게' 의 값이다.
          word-break 은 긴 토막(URL·붙여쓴 글)이 칸 밖으로 삐져나가지 않게 한다. */
       + (r.composition ? ('<div title="' + _cpAttr(r.composition) + '" style="font-size:10.5px;color:#64748b;white-space:pre-wrap;word-break:break-word;line-height:1.45;margin-top:2px">' + _cpEsc(r.composition) + '</div>') : '')
-      + '</div></div>', 'position:sticky;left:0;z-index:3;width:250px;min-width:250px;max-width:250px;background:#fff');
-    h += TD(_cpWon(c.hsRevenue) + '<div style="font-size:11.5px;color:#e11d48;font-weight:700;margin-top:2px">달성률 ' + _cpPct(c.achieveRate) + '</div>', 'position:sticky;left:250px;z-index:3;width:124px;min-width:124px;max-width:124px;background:#fff');
-    h += TD('<b>' + _cpWon(c.actualRevenue) + '</b><div style="font-size:11.5px;color:#0369a1;font-weight:700;margin-top:2px">전환율 ' + _cpPct(r.convRate) + '</div>', 'background:#e0f2fe;position:sticky;left:374px;z-index:3;width:120px;min-width:120px;max-width:120px');
+      + '</div></div>', 'position:sticky;left:0;z-index:3;width:200px;min-width:200px;max-width:200px;background:#fff');
+    h += TD(_cpWon(c.hsRevenue) + '<div style="font-size:11.5px;color:#e11d48;font-weight:700;margin-top:2px">달성률 ' + _cpPct(c.achieveRate) + '</div>', 'position:sticky;left:200px;z-index:3;width:124px;min-width:124px;max-width:124px;background:#fff');
+    h += TD('<b>' + _cpWon(c.actualRevenue) + '</b><div style="font-size:11.5px;color:#0369a1;font-weight:700;margin-top:2px">전환율 ' + _cpPct(r.convRate) + '</div>', 'background:#e0f2fe;position:sticky;left:324px;z-index:3;width:120px;min-width:120px;max-width:120px');
     h += '<td style="padding:8px;text-align:center;border-bottom:1px solid #f1f5f9;background:#fffbeb;font-weight:800;width:120px;min-width:120px;max-width:120px;color:' + (posS?'#15803d':'#dc2626') + '">' + _cpWon(c.settlement) + '</td>';
     h += '<td style="padding:8px;text-align:center;border-bottom:1px solid #f1f5f9;background:#fffbeb;font-weight:800;width:68px;min-width:68px;max-width:68px;color:' + (posR?'#15803d':'#dc2626') + '">' + _cpPct(c.profitRate) + '</td>';
     h += TD(_cpWon(r.targetCost));
