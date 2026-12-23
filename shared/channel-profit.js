@@ -134,6 +134,34 @@ window._cpThumbClear = function(slot) {
 };
 function _cpZoomClose() { var p = document.getElementById('cp-thumb-zoom'); if (p) p.remove(); }
 window._cpZoomClose = _cpZoomClose;
+
+/* v2.3.1023: 팝업이 **배경 클릭**으로 닫히는데, 그 판정이 `click` 하나뿐이었다.
+   입력칸 안에서 글자를 끌어 선택하다가 **팝업 밖에서 손을 떼면**, 그 click 의
+   target 이 (공통 조상인) 배경이 되어 창이 닫힌다 — 쓰던 내용이 통째로 날아간다.
+   긴 숫자를 지우려고 끌어서 선택하는 건 아주 흔한 동작이라, 쓰는 사람에게는
+   **'지우다 보면 창이 닫힌다'** 로 보인다(사용자 신고 2026-12-23, 구좌 목표 비용).
+
+   `_cpThumbZoom` 은 v2.3.991 에 이미 같은 함정을 mousedown 가드로 고쳤는데,
+   정작 **입력창 3곳 · 상세 팝업 3곳**이 빠져 있었다.
+   🚨 새 팝업을 만들 때 `ov.onclick` 을 직접 쓰지 말고 이 함수를 쓸 것.
+
+   덤으로 **Backspace 가 팝업 밖으로 새는 것**도 막는다. 입력칸이 아닌 곳에서 누른
+   Backspace 를 브라우저가 '뒤로 가기' 로 받으면 페이지가 통째로 되돌아가고,
+   ERP 는 부팅 때 같은 페이지를 복원하므로 **증상이 똑같이 '창만 사라짐'** 이다. */
+function _cpBackdropClose(ov, close) {
+  var down = false;
+  ov.addEventListener('mousedown', function(e){ down = (e.target === ov); });
+  ov.addEventListener('click', function(e){
+    if (e.target === ov && down) close();
+    down = false;                       // 끌어서 나온 클릭이 다음 클릭까지 남지 않게
+  });
+  ov.addEventListener('keydown', function(e){
+    if (e.key !== 'Backspace') return;
+    var t = e.target, tag = t && t.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
+    e.preventDefault();                 // 글 쓰는 칸이 아니면 브라우저에 넘기지 않는다
+  });
+}
 window._cpThumbZoom = function(url, cap) {
   if (!url) return;
   _cpZoomClose();
@@ -688,7 +716,7 @@ function _cpOpenModalPharmacy(id, r) {
   const ov = document.createElement('div');
   ov.id = 'cp-modal-overlay';
   ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99988;display:flex;align-items:flex-start;justify-content:center;overflow-y:auto;padding:32px 16px';
-  ov.onclick = function(ev){ if (ev.target === ov) closeCpModal(); };
+  _cpBackdropClose(ov, closeCpModal);   // v2.3.1023: 끌어서 선택하다 닫히던 것 막음
   ov.innerHTML = '<div onclick="event.stopPropagation()" style="background:#fff;border-radius:14px;width:680px;max-width:96vw;box-shadow:0 18px 50px rgba(0,0,0,.3);overflow:hidden">'
     + '<div style="display:flex;align-items:center;justify-content:space-between;padding:15px 20px;background:linear-gradient(135deg,#fce7f3,#fbcfe8)">'
     + '<div style="font-size:15px;font-weight:800;color:#9d174d">💊 약국 판매 — ' + (id!=null?'행 수정':'행 추가') + '</div>'
@@ -803,7 +831,7 @@ function _cpOpenDetailPharmacy(r) {
   const ov = document.createElement('div');
   ov.id = 'cp-detail-overlay';
   ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99989;display:flex;align-items:flex-start;justify-content:center;overflow-y:auto;padding:32px 16px';
-  ov.onclick = function(ev){ if (ev.target === ov) closeCpDetail(); };
+  _cpBackdropClose(ov, closeCpDetail);  // v2.3.1023: 끌어서 선택하다 닫히던 것 막음
   const line = (lbl, val, opts) => {
     opts = opts || {};
     return '<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #f1f5f9;'
@@ -998,7 +1026,7 @@ function _cpOpenModalExport(id, r) {
   var ov = document.createElement('div');
   ov.id = 'cp-modal-overlay';
   ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99988;display:flex;align-items:flex-start;justify-content:center;overflow-y:auto;padding:32px 16px';
-  ov.onclick = function(ev){ if (ev.target === ov) closeCpModal(); };
+  _cpBackdropClose(ov, closeCpModal);   // v2.3.1023: 끌어서 선택하다 닫히던 것 막음
   ov.innerHTML = '<div onclick="event.stopPropagation()" style="background:#fff;border-radius:14px;width:680px;max-width:96vw;box-shadow:0 18px 50px rgba(0,0,0,.3);overflow:hidden">'
     + '<div style="display:flex;align-items:center;justify-content:space-between;padding:15px 20px;background:linear-gradient(135deg,#ffedd5,#fed7aa)">'
     + '<div style="font-size:15px;font-weight:800;color:#c2410c">🇨🇳 중국 수출 — ' + (id!=null?'행 수정':'행 추가') + '</div>'
@@ -1106,7 +1134,7 @@ function _cpOpenDetailExport(r) {
   var ov = document.createElement('div');
   ov.id = 'cp-detail-overlay';
   ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99989;display:flex;align-items:flex-start;justify-content:center;overflow-y:auto;padding:32px 16px';
-  ov.onclick = function(ev){ if (ev.target === ov) closeCpDetail(); };
+  _cpBackdropClose(ov, closeCpDetail);  // v2.3.1023: 끌어서 선택하다 닫히던 것 막음
   var line = function(lbl, val, opts){
     opts = opts || {};
     return '<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #f1f5f9;'
@@ -1251,7 +1279,7 @@ function openCpModal(id) {
   const ov = document.createElement('div');
   ov.id = 'cp-modal-overlay';
   ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99988;display:flex;align-items:flex-start;justify-content:center;overflow-y:auto;padding:32px 16px';
-  ov.onclick = function(ev){ if (ev.target === ov) closeCpModal(); };
+  _cpBackdropClose(ov, closeCpModal);   // v2.3.1023: 끌어서 선택하다 닫히던 것 막음
   ov.innerHTML = '<div onclick="event.stopPropagation()" style="background:#fff;border-radius:14px;width:680px;max-width:96vw;box-shadow:0 18px 50px rgba(0,0,0,.3);overflow:hidden">'
     + '<div style="display:flex;align-items:center;justify-content:space-between;padding:15px 20px;background:linear-gradient(135deg,#e0f2fe,#bae6fd)">'
     + '<div style="font-size:15px;font-weight:800;color:#0c4a6e">🧮 ' + chLabel + ' — ' + (id!=null?'행 수정':'행 추가') + '</div>'
@@ -1612,7 +1640,7 @@ function openCpDetail(id) {
   const ov = document.createElement('div');
   ov.id = 'cp-detail-overlay';
   ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:99989;display:flex;align-items:flex-start;justify-content:center;overflow-y:auto;padding:32px 16px';
-  ov.onclick = function(ev){ if (ev.target === ov) closeCpDetail(); };
+  _cpBackdropClose(ov, closeCpDetail);  // v2.3.1023: 끌어서 선택하다 닫히던 것 막음
   const line = (lbl,val,opts) => {
     opts = opts || {};
     return '<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #f1f5f9;'
