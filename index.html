@@ -3349,7 +3349,7 @@ try{
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap">
         <button class="btn" style="background:#be123c;color:#fff;border:1px solid #be123c;font-weight:700;font-size:13px;padding:8px 18px;border-radius:8px" onclick="openSponsorUpload()">📤 엑셀 업로드</button>
         <button class="btn btn-outline" style="font-size:13px;padding:8px 14px" onclick="openSponsorRow('')">＋ 직접 추가</button>
-        <button class="btn btn-outline" style="font-size:12px;padding:8px 12px" onclick="_spTemplate()" title="머리글만 있는 CSV 양식을 내려받습니다">⬇ 양식</button>
+        <button class="btn btn-outline" style="font-size:12px;padding:8px 12px" onclick="_spTemplate()" title="제품을 드롭다운으로 고르는 엑셀 양식을 내려받습니다">⬇ 양식</button>
         <div class="period-filter" data-prefix="sp" style="display:flex;gap:5px;align-items:center;flex-wrap:nowrap">
           <span style="font-size:12px;color:var(--gray-500);font-weight:500;flex-shrink:0">📅</span>
           <select class="fs period-mode" onchange="_periodOnChange('sp')" style="width:80px;font-size:12px;height:32px;padding:5px 8px;flex-shrink:0">
@@ -3630,6 +3630,7 @@ try{
           <div class="modal-body">
             <div style="background:var(--sky-50);border:1px solid var(--sky-200);border-radius:7px;padding:11px 13px;margin-bottom:12px;font-size:12px;color:var(--sky-800);line-height:1.7">
               <b>시트에 이 칸들이 있으면 됩니다 — 제품 · 수량 · 이름 · 주소 · SNS주소</b> (순서는 상관없습니다)<br>
+              아래 <b>⬇ 양식</b>으로 받으면 <b>제품 칸이 드롭다운</b>이라 골라서 적을 수 있습니다.<br>
               <b>제품 원가</b>는 BOM 으로 자동 계산되고, <b>배송비</b>는 기본 3,000원으로 들어갑니다 — 둘 다 아래 표에서 고칠 수 있습니다.<br>
               시트에 날짜·배송비·메모 칸이 있으면 그 값을 씁니다. 없으면 아래 공통 설정을 따릅니다.
             </div>
@@ -6573,7 +6574,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.1024';
+const ERP_VERSION = 'v2.3.1025';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -32681,17 +32682,179 @@ async function _spUploadCommit() {
   if (await _spPersist('✅ 협찬·시딩 ' + added.length + '건 등록 — 재고 차감 완료')) closeModal('sp-upload-modal');
   try { renderSponsorPage(); } catch (_) {}
 }
-/* 양식 내려받기 — 머리글만 있는 CSV. 엑셀에서 열어 적어 올리면 된다. */
-function _spTemplate() {
-  var csv = '\uFEFF제품,수량,이름,주소,SNS주소,배송비,출고일,메모\n'
-    + '글로우샷 120000 30ml,2,홍길동,서울시 강남구 ...,instagram.com/example,3000,' + (typeof today === 'function' ? today() : '') + ',\n';
+/* ── 양식 내려받기 (.xlsx) — 제품 칸은 드롭다운 ──────────────────────
+   🚨 **SheetJS 무료판은 데이터 유효성 검사(드롭다운)를 쓰지 못한다**(Pro 기능).
+      그래서 xlsx(= zip 한 덩이)를 직접 짓는다. **압축하지 않고 그대로 담으므로**
+      CRC32 하나만 있으면 되고, 라이브러리를 더 받아올 필요가 없다.
+   🚨 품목 목록은 **숨긴 두 번째 시트**에 둔다 — 드롭다운 목록을 수식에 직접 적으면
+      255자 한도에 걸린다(완제품 12종의 한글 이름이면 이미 넘는다).
+      읽는 쪽(`_spParseUpload`)은 **첫 시트만** 보므로 숨긴 시트는 그냥 지나간다.
+   ⚠ 짓다가 어디서든 막히면 **옛 CSV 양식으로 떨어진다** — 양식을 아예 못 받는 일은 없게 한다. */
+var _SP_CRCT = null;
+function _spCrc32(bytes) {
+  if (!_SP_CRCT) {
+    _SP_CRCT = new Int32Array(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      _SP_CRCT[n] = c;
+    }
+  }
+  var crc = -1;
+  for (var i = 0; i < bytes.length; i++) crc = (crc >>> 8) ^ _SP_CRCT[(crc ^ bytes[i]) & 0xFF];
+  return (crc ^ -1) >>> 0;
+}
+/* 압축 없는(stored) zip. files = [{name, data:Uint8Array}] */
+function _spZip(files) {
+  var local = [], central = [], offset = 0;
+  var enc = new TextEncoder();
+  files.forEach(function (f) {
+    var nm = enc.encode(f.name), crc = _spCrc32(f.data), sz = f.data.length;
+    var lh = new Uint8Array(30 + nm.length), lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);   /* 이름이 UTF-8 이라고 알린다 (한글 경로는 없지만 규격대로) */
+    lv.setUint16(8, 0, true);        /* 0 = 압축 안 함 */
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, sz, true); lv.setUint32(22, sz, true);
+    lv.setUint16(26, nm.length, true);
+    lh.set(nm, 30);
+    local.push(lh, f.data);
+    var ch = new Uint8Array(46 + nm.length), cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, sz, true); cv.setUint32(24, sz, true);
+    cv.setUint16(28, nm.length, true);
+    cv.setUint32(42, offset, true);
+    ch.set(nm, 46);
+    central.push(ch);
+    offset += lh.length + sz;
+  });
+  var cdSize = central.reduce(function (t, c) { return t + c.length; }, 0);
+  var end = new Uint8Array(22), ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
+  ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
+  var all = local.concat(central, [end]);
+  var out = new Uint8Array(all.reduce(function (t, a) { return t + a.length; }, 0)), p = 0;
+  all.forEach(function (a) { out.set(a, p); p += a.length; });
+  return out;
+}
+function _spXmlEsc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
+/* 양식 xlsx 의 알맹이. 품목 이름만 받아 **문자열 조각들**을 돌려준다 —
+   이래야 노드 테스트에서 브라우저 없이 그대로 검사할 수 있다. */
+function _spTemplateParts(names, dateStr) {
+  var HEAD = ['제품', '수량', '이름', '주소', 'SNS주소', '배송비', '출고일', '메모'];
+  var WIDTH = [26, 8, 12, 34, 28, 10, 13, 18];
+  var COL = 'ABCDEFGH';
+  var ROWS = 200;   /* 드롭다운을 걸어 두는 줄 수 */
+  var X = _spXmlEsc;
+  var DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+
+  var cols = WIDTH.map(function (w, i) {
+    return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>';
+  }).join('');
+  var head = '<row r="1">' + HEAD.map(function (h, i) {
+    return '<c r="' + COL[i] + '1" t="inlineStr"><is><t>' + X(h) + '</t></is></c>';
+  }).join('') + '</row>';
+  /* ⚠ 2번째 줄에는 **예시를 적지 않는다**(사용자 지시 2026-12-28) — 제품·수량·이름·주소·SNS 는 빈칸이다.
+     배송비 3,000원과 출고일만 기본값으로 남긴다. 비워 두면 업로드할 때 공통 설정값이 들어간다. */
+  var row2 = '<row r="2">'
+    + '<c r="F2"><v>' + SP_FEE_DEFAULT + '</v></c>'
+    + '<c r="G2" t="inlineStr"><is><t>' + X(dateStr || '') + '</t></is></c>'
+    + '</row>';
+  /* errorStyle="warning" — 막지 않고 묻기만 한다. 양식을 받은 뒤 ERP 에 새 제품이 생기면
+     목록에 없어서 아예 못 적는 일이 생긴다. 어차피 업로드 미리보기가 한 번 더 거른다. */
+  var dv = '<dataValidations count="1">'
+    + '<dataValidation type="list" errorStyle="warning" allowBlank="1" showInputMessage="1" showErrorMessage="1"'
+    + ' promptTitle="제품" prompt="목록에서 고르세요."'
+    + ' errorTitle="품목 목록에 없습니다" error="ERP 품목에 없는 이름입니다. 그래도 넣으시겠습니까?"'
+    + ' sqref="A2:A' + (ROWS + 1) + '">'
+    + '<formula1>&apos;품목목록&apos;!$A$1:$A$' + Math.max(1, names.length) + '</formula1>'
+    + '</dataValidation></dataValidations>';
+
+  var sheet1 = DECL + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+    + '<cols>' + cols + '</cols>'
+    + '<sheetData>' + head + row2 + '</sheetData>'
+    + dv + '</worksheet>';
+
+  var sheet2 = DECL + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+    + names.map(function (n, i) {
+        return '<row r="' + (i + 1) + '"><c r="A' + (i + 1) + '" t="inlineStr"><is><t>' + X(n) + '</t></is></c></row>';
+      }).join('')
+    + '</sheetData></worksheet>';
+
+  return {
+    '[Content_Types].xml': DECL
+      + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+      + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+      + '<Default Extension="xml" ContentType="application/xml"/>'
+      + '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+      + '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+      + '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+      + '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+      + '</Types>',
+    '_rels/.rels': DECL
+      + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+      + '</Relationships>',
+    'xl/workbook.xml': DECL
+      + '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+      + ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+      + '<sheet name="협찬시딩" sheetId="1" r:id="rId1"/>'
+      + '<sheet name="품목목록" sheetId="2" state="hidden" r:id="rId2"/>'
+      + '</sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': DECL
+      + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+      + '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
+      + '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+      + '</Relationships>',
+    'xl/styles.xml': DECL
+      + '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+      + '<fonts count="1"><font><sz val="11"/><name val="맑은 고딕"/></font></fonts>'
+      + '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+      + '<borders count="1"><border/></borders>'
+      + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+      + '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>'
+      + '</styleSheet>',
+    'xl/worksheets/sheet1.xml': sheet1,
+    'xl/worksheets/sheet2.xml': sheet2
+  };
+}
+function _spTemplateXlsx(names, dateStr) {
+  var parts = _spTemplateParts(names, dateStr);
+  var enc = new TextEncoder();
+  return _spZip(Object.keys(parts).map(function (k) { return { name: k, data: enc.encode(parts[k]) }; }));
+}
+function _spSaveBlob(blob, filename) {
   var a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = '협찬시딩_양식.csv';
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
   document.body.appendChild(a); a.click();
   setTimeout(function () { try { URL.revokeObjectURL(a.href); a.remove(); } catch (_) {} }, 1000);
 }
-
+function _spTemplate() {
+  var names = _spFinishedItems().map(function (i) { return String(i.name || ''); }).filter(Boolean);
+  var d = (typeof today === 'function') ? today() : '';
+  if (names.length) {
+    try {
+      _spSaveBlob(new Blob([_spTemplateXlsx(names, d)],
+        { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), '협찬시딩_양식.xlsx');
+      return;
+    } catch (e) { console.warn('[협찬] 엑셀 양식 생성 실패 — CSV 로 대신합니다:', e); }
+  }
+  /* 품목이 하나도 없거나 위에서 막혔을 때 — 드롭다운은 없지만 양식은 받을 수 있다. */
+  _spSaveBlob(new Blob(['\uFEFF제품,수량,이름,주소,SNS주소,배송비,출고일,메모\n,,,,,' + SP_FEE_DEFAULT + ',' + d + ',\n'],
+    { type: 'text/csv;charset=utf-8' }), '협찬시딩_양식.csv');
+}
 
 async function renderB2bPage(){
   const tb = document.getElementById('b2b-table'); if (!tb) return;
