@@ -6580,7 +6580,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.1026';
+const ERP_VERSION = 'v2.3.1027';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -32268,6 +32268,22 @@ function _spWhResolve(name) {
   return cand.length === 1 ? String(cand[0].id) : null;
 }
 
+/* 🚨 창고 목록은 **지연 로드**다(`_whEnsureLoaded`). 페이지에 들어오자마자 버튼을 누르면
+   목록이 아직 비어 있어, 그대로 등록하면 전부 '창고 미지정' 으로 들어간다 —
+   화면에 아무 경고도 안 뜨므로 조용한 사고다(`_whEnsureLoaded` 를 빼먹는 같은 종류의
+   사고가 이 파일에 이미 두 번 있었다 — 위탁·주문 미러). 그래서 열 때 한 번 채우고
+   **목록이 도착하면 다시 채운다.** 고르던 값은 그대로 둔다. */
+function _spWhFill(selId, sel) {
+  var paint = function () {
+    var el = document.getElementById(selId);
+    if (!el) return;
+    el.innerHTML = _spWhOptions(el.value || sel);
+  };
+  paint();
+  if ((window._WH && window._WH.list && window._WH.list.length) || typeof _whEnsureLoaded !== 'function') return;
+  try { Promise.resolve(_whEnsureLoaded()).then(paint, function () {}); } catch (_) {}
+}
+
 function _spWhOptions(sel) {
   var list = (window._WH && Array.isArray(window._WH.list)) ? window._WH.list : [];
   var h = '<option value="' + SP_UNASSIGNED + '"' + ((!sel || sel === SP_UNASSIGNED) ? ' selected' : '') + '>창고 미지정 (전체 재고)</option>';
@@ -32425,6 +32441,7 @@ function openSponsorRow(id) {
     +   '<div style="grid-column:1/-1">' + lbl('주소') + '<input class="fi" id="sp-f-addr" value="' + _spAttr(r && r.addr) + '" style="width:100%"></div>'
     +   '<div style="grid-column:1/-1">' + lbl('메모') + '<input class="fi" id="sp-f-memo" value="' + _spAttr(r && r.memo) + '" style="width:100%"></div>'
     + '</div>';
+  _spWhFill('sp-f-wh', (r && r.whId) || '');
   _spRowCostPaint();
   openModal('sp-row-modal');
 }
@@ -32564,7 +32581,7 @@ function openSponsorUpload() {
   var fi = document.getElementById('sp-up-file'); if (fi) fi.value = '';
   var d = document.getElementById('sp-up-date'); if (d && typeof today === 'function') d.value = today();
   var f = document.getElementById('sp-up-fee'); if (f) f.value = SP_FEE_DEFAULT;
-  var w = document.getElementById('sp-up-wh'); if (w) w.innerHTML = _spWhOptions('');
+  _spWhFill('sp-up-wh', '');
   _spPreviewPaint();
   openModal('sp-upload-modal');
 }
@@ -32585,6 +32602,10 @@ async function _spParseUpload(fileList) {
     }
   } catch (e) { alert('파일을 읽을 수 없습니다: ' + ((e && e.message) || e)); return; }
   if (!rows || rows.length < 2) { alert('데이터가 없습니다 (머리글 포함 최소 2줄 필요).'); return; }
+
+  /* 🚨 `_spWhResolve` 는 창고 목록이 비면 null 을 돌려준다 — 시트에 적은 창고가 통째로
+     무시되고 전부 기본값으로 들어간다. 읽기 **전에** 반드시 기다린다. */
+  try { if (typeof _whEnsureLoaded === 'function') await _whEnsureLoaded(); } catch (_) {}
 
   var header = (rows[0] || []).map(function (h) { return String(h == null ? '' : h).trim().toLowerCase(); });
   var col = _spDetectCols(header);
