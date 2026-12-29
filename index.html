@@ -6580,7 +6580,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.1028';
+const ERP_VERSION = 'v2.3.1029';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -46221,39 +46221,50 @@ function _expPoBilled(e) {
   var out = { raw: 0, cur: 'KRW', rate: 1, krw: 0, foreign: false, rateLabel: '' };
   if (!e) return out;
 
+  out.raw = Number((e.poAmount != null) ? e.poAmount : e.amount) || 0;
+  if (!isFinite(out.raw)) out.raw = 0;
+  out.krw = Math.round(out.raw);
+
   var ord = null;
   try {
     if (e.orderId != null && typeof DB !== 'undefined' && DB && Array.isArray(DB.orders)) {
       ord = DB.orders.find(function (o) { return o && String(o.id) === String(e.orderId); }) || null;
     }
   } catch (_) {}
-  var cur = String((e._origCurrency || (ord && ord.isOverseas ? (ord.currency || 'USD') : '')) || '').toUpperCase();
-  var overseas = !!(cur && cur !== 'KRW' && ord && ord.isOverseas);
+  if (!ord || !ord.isOverseas) return out;
+  var cur = String(ord.currency || e._origCurrency || '').toUpperCase();
+  if (!cur || cur === 'KRW') return out;
 
-  var rawIsForeign;
-  if (e.poAmount != null) {
-    out.raw = Number(e.poAmount) || 0;
-    rawIsForeign = overseas;                 // poAmount 는 늘 발주서 통화다
-  } else {
-    out.raw = Number(e.amount) || 0;
-    /* 환산이 끝났으면(`__krwConverted` 또는 `_origAmount` 백업) amount 는 원화다. */
-    rawIsForeign = overseas && !e.__krwConverted && e._origAmount == null;
-  }
-  if (!isFinite(out.raw)) out.raw = 0;
-  out.krw = Math.round(out.raw);
-  if (!rawIsForeign) return out;
+  /* 발주서가 적은 **외화 기준액** — 동기화가 poAmount 에 넣는 바로 그 값이다. */
+  var pct = (e.category === 'po_prepay') ? (parseFloat(ord.prepayPercent) || 0)
+          : (e.category === 'po_balance') ? (100 - (parseFloat(ord.prepayPercent) || 0)) : 100;
+  var gt = parseFloat(ord.grandTotal) || ((parseFloat(ord.productTotal) || 0) + (parseFloat(ord.oceanFreight) || 0));
+  var ref = gt * pct / 100;
+  if (!(ref > 0)) ref = Number(e._origAmount) || 0;
+  var today = (typeof _getKrwRateSync === 'function') ? (Number(_getKrwRateSync(cur)) || 0) : 0;
+  if (!(ref > 0) || !(today > 0) || !(out.raw > 0)) return out;   // 못 재면 종전대로 원화
+
+  /* 🚨 '발주서가 외화니까 poAmount 도 외화' 는 **틀린다.** 옛 경로로 만들어진 건
+     (제목 '[선입금 100%]', 2026-06-01)은 **환산된 원화**를 poAmount 에 넣어 뒀다.
+     라이브 4건 중 3건이 그랬다 — 통화로 추측했다가 ₩1,213,264 를 'AUD 1,213,264'
+     로 읽어 차액이 10억대로 나왔다(2026-12-30 실측).
+     그래서 숫자가 **기준액에 가까운지, 기준액×환율에 가까운지를 재서** 판정한다. */
+  var dF = Math.abs(out.raw - ref) / ref;
+  var dK = Math.abs(out.raw - ref * today) / (ref * today);
+  if (!(dF < dK)) return out;        // 원화 쪽에 가까우면 종전대로 ₩
 
   out.cur = cur; out.foreign = true;
-  /* 환율은 **이 지출에 실제로 적용된 것**을 먼저 쓴다. 오늘 환율로만 계산하면
-     손대지 않은 건에서도 차액이 0 이 아니게 나와 사람을 헷갈리게 한다. */
+  /* 환율은 **이 지출의 자동 금액을 만든 것**을 먼저 쓴다. 오늘 환율로만 계산하면
+     손대지 않은 건에서도 차액이 0 이 아니게 나와 사람을 헷갈리게 한다
+     (`_healOverseasExpenseFx` 가 미지급·미조정 건의 amount 를 계속 다시 환산한다). */
   var rate = 0;
-  if (Number(e.fxRate) > 0) { rate = Number(e.fxRate); out.rateLabel = '적용 환율'; }
-  if (!(rate > 0) && Number(e._origAmount) > 0 && Number(e.amount) > 0 && !e.amountManual) {
-    rate = Number(e.amount) / Number(e._origAmount); out.rateLabel = '환산 환율';
+  if (!e.amountManual && Number(e.amount) > 0) {
+    var r = Number(e.amount) / out.raw;
+    /* 아직 환산 전인 건은 amount 가 외화라 r≈1 이다 — '1 USD = ₩1' 을 띄우지 않는다. */
+    if (r > today * 0.5 && r < today * 1.5) { rate = r; out.rateLabel = '환산 환율'; }
   }
-  if (!(rate > 0) && typeof _getKrwRateSync === 'function') {
-    rate = Number(_getKrwRateSync(cur)) || 0; out.rateLabel = '오늘 환율';
-  }
+  if (!(rate > 0) && Number(e.fxRate) > 0) { rate = Number(e.fxRate); out.rateLabel = '적용 환율'; }
+  if (!(rate > 0)) { rate = today; out.rateLabel = '오늘 환율'; }
   /* 환율을 모르면 **환산하지 않는다** — 외화 숫자에 ₩ 를 붙이는 게 이 버그였다. */
   out.rate = rate > 0 ? rate : 0;
   out.krw = rate > 0 ? Math.round(out.raw * rate) : 0;
