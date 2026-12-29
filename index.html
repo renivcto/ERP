@@ -6580,7 +6580,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.1027';
+const ERP_VERSION = 'v2.3.1028';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -22725,6 +22725,7 @@ async function _fixOverseasExpenseAmount() {
       e._origAmount = grandTotal;
       e._origCurrency = cur;
       e.amount = Math.round(grandTotal * rate);
+      e.fxRate = rate;            // v2.3.1028: 청구액을 되환산할 때 쓴다
       e.__krwConverted = true;
       fixed++;
       console.warn('🔧 [v865] expense ' + e.id + ' amount 복구: ' + grandTotal + ' ' + cur + ' × ' + rate + ' = ₩' + e.amount);
@@ -22771,6 +22772,9 @@ async function _convertOverseasExpenseToKrw() {
       e._origAmount = curAmount;  // 백업
       e._origCurrency = cur;
       e.amount = Math.round(curAmount * rate);
+      /* v2.3.1028: 쓴 환율을 남긴다. 안 남기면 나중에 실지급을 손으로 고친 뒤
+         `amount / _origAmount` 로 환율을 되짚을 수 없어 오늘 환율로 떨어진다. */
+      e.fxRate = rate;
       e.__krwConverted = true;
       converted++;
     }
@@ -46204,12 +46208,71 @@ function editExpense(id) {
   renderApeAttachList();
 }
 
+/* v2.3.1028: 🚨 해외 PO 의 `poAmount`(발주서 청구액)는 **외화로 적혀 있다.**
+   발주서 동기화가 `grandTotal × 비율`(외화)을 그대로 넣고, 환산은 나중에
+   `_convertOverseasExpenseToKrw` 가 **`amount` 만** 바꾸기 때문이다.
+   그래서 ₩ 를 붙여 찍으면 $5,905 가 "₩5,905" 로 보이고, 실지급 ₩8,231,549 와의
+   차액이 "+₩8,225,644 더 지급" 이라는 헛소리가 됐다(사용자 신고 2026-12-29).
+   청구액을 사람에게 보여 주는 곳은 전부 이 함수를 거친다.
+
+   ⚠ `poAmount` 가 없을 때의 폴백 `amount` 는 **환산 뒤면 원화**다. 통화를 발주서만
+   보고 정하면 환산이 끝난 건까지 외화로 읽어 거꾸로 틀린다 — 환산 여부를 같이 본다. */
+function _expPoBilled(e) {
+  var out = { raw: 0, cur: 'KRW', rate: 1, krw: 0, foreign: false, rateLabel: '' };
+  if (!e) return out;
+
+  var ord = null;
+  try {
+    if (e.orderId != null && typeof DB !== 'undefined' && DB && Array.isArray(DB.orders)) {
+      ord = DB.orders.find(function (o) { return o && String(o.id) === String(e.orderId); }) || null;
+    }
+  } catch (_) {}
+  var cur = String((e._origCurrency || (ord && ord.isOverseas ? (ord.currency || 'USD') : '')) || '').toUpperCase();
+  var overseas = !!(cur && cur !== 'KRW' && ord && ord.isOverseas);
+
+  var rawIsForeign;
+  if (e.poAmount != null) {
+    out.raw = Number(e.poAmount) || 0;
+    rawIsForeign = overseas;                 // poAmount 는 늘 발주서 통화다
+  } else {
+    out.raw = Number(e.amount) || 0;
+    /* 환산이 끝났으면(`__krwConverted` 또는 `_origAmount` 백업) amount 는 원화다. */
+    rawIsForeign = overseas && !e.__krwConverted && e._origAmount == null;
+  }
+  if (!isFinite(out.raw)) out.raw = 0;
+  out.krw = Math.round(out.raw);
+  if (!rawIsForeign) return out;
+
+  out.cur = cur; out.foreign = true;
+  /* 환율은 **이 지출에 실제로 적용된 것**을 먼저 쓴다. 오늘 환율로만 계산하면
+     손대지 않은 건에서도 차액이 0 이 아니게 나와 사람을 헷갈리게 한다. */
+  var rate = 0;
+  if (Number(e.fxRate) > 0) { rate = Number(e.fxRate); out.rateLabel = '적용 환율'; }
+  if (!(rate > 0) && Number(e._origAmount) > 0 && Number(e.amount) > 0 && !e.amountManual) {
+    rate = Number(e.amount) / Number(e._origAmount); out.rateLabel = '환산 환율';
+  }
+  if (!(rate > 0) && typeof _getKrwRateSync === 'function') {
+    rate = Number(_getKrwRateSync(cur)) || 0; out.rateLabel = '오늘 환율';
+  }
+  /* 환율을 모르면 **환산하지 않는다** — 외화 숫자에 ₩ 를 붙이는 게 이 버그였다. */
+  out.rate = rate > 0 ? rate : 0;
+  out.krw = rate > 0 ? Math.round(out.raw * rate) : 0;
+  return out;
+}
+/* 청구액을 제 단위로 적는다. 엔·위안이 기호가 같아(¥) 통화 코드를 쓴다 — `_fmtForeign`. */
+function _expBilledTxt(b) {
+  if (!b) return fmtWon(0);
+  return b.foreign ? _fmtForeign(b.raw, b.cur) : fmtWon(b.raw);
+}
+
 // v2.3.289: 발주서 연결 지출의 '실지급 금액' 조정 — 발주서 청구액(poAmount)은 유지, amount(실지급)만 override.
 //   발주서 재저장 resync 가 amountManual 이면 amount 를 안 덮어씀(27320/27380/32310/32348 가드).
 function _openExpenseAmountOverride(expId){
   const e = (DB.expenses||[]).find(x => x && String(x.id) === String(expId));
   if (!e) { try { showNotif('지출결의서를 찾을 수 없습니다','warning'); } catch(_){} return; }
-  const poAmt = (e.poAmount != null) ? Number(e.poAmount) : Number(e.amount||0);
+  const _bill = _expPoBilled(e);
+  const poAmt = _bill.foreign ? _bill.krw : Math.round(_bill.raw);   // 비교는 늘 원화끼리
+  const _billCmp = !_bill.foreign || _bill.krw > 0;                  // 환율을 모르면 비교하지 않는다
   const cur = Number(e.amount||0);
   const ord = e.orderId ? (DB.orders||[]).find(o => o && (o.id === e.orderId || Number(o.id) === Number(e.orderId))) : null;
   const _goPo = ord ? (ord.isOverseas ? `openOverseasPoModal(${e.orderId})` : `editOrder(${e.orderId})`) : '';
@@ -46220,9 +46283,14 @@ function _openExpenseAmountOverride(expId){
   ov.innerHTML = `<div style="background:#fff;border-radius:16px;padding:22px 24px;width:min(440px,94vw);box-shadow:0 20px 60px rgba(0,0,0,.3)" onclick="event.stopPropagation()">
     <div style="font-size:16px;font-weight:800;color:#0f172a;margin-bottom:4px">💳 실지급 금액 수정</div>
     <div style="font-size:12.5px;color:#64748b;margin-bottom:16px;line-height:1.5">발주서 청구액은 그대로 두고 <b>실제 지급할 금액만</b> 조정합니다.<br>(생산 완료 후 수량 변동 등으로 청구액과 지급액이 다를 때)</div>
-    <div style="display:flex;justify-content:space-between;align-items:center;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:12px">
-      <span style="font-size:13px;color:#475569">발주서 청구액</span>
-      <span style="font-size:14px;font-weight:700;color:#0f172a">${fmtWon(poAmt)}</span>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:12px">
+      <span style="font-size:13px;color:#475569;padding-top:1px">발주서 청구액</span>
+      <span style="text-align:right">
+        <span style="font-size:14px;font-weight:700;color:#0f172a">${_expBilledTxt(_bill)}</span>
+        ${_bill.foreign ? `<div style="font-size:11.5px;margin-top:3px">${_bill.krw > 0
+          ? `<span style="color:#475569">≈ ${fmtWon(_bill.krw)}</span> <span style="color:#94a3b8">· 1 ${_bill.cur} = ₩${_bill.rate.toLocaleString(undefined,{maximumFractionDigits:2})} (${_bill.rateLabel})</span>`
+          : `<span style="color:#b45309">⚠ 환율을 몰라 원화로 환산하지 못했습니다</span>`}</div>` : ''}
+      </span>
     </div>
     <label style="font-size:13px;font-weight:700;color:#0f172a;display:block;margin-bottom:6px">실지급 금액 (원)</label>
     <input id="_expAmtOvInput" type="number" value="${cur}" style="width:100%;box-sizing:border-box;border:1px solid #d1d5db;border-radius:8px;padding:10px 12px;font-size:15px;text-align:right;font-weight:700" placeholder="실제 지급 금액">
@@ -46244,7 +46312,14 @@ function _openExpenseAmountOverride(expId){
   document.body.appendChild(ov);
   const inp = document.getElementById('_expAmtOvInput');
   const diffEl = document.getElementById('_expAmtOvDiff');
-  const upd = function(){ const v = Number(inp.value||0); const d = v - poAmt; if (d===0){ diffEl.textContent='발주서 청구액과 동일'; diffEl.style.color='#94a3b8'; } else { diffEl.textContent=(d>0?'+ ':'- ')+fmtWon(Math.abs(d))+(d>0?' 더 지급':' 덜 지급'); diffEl.style.color=d>0?'#dc2626':'#2563eb'; } };
+  /* v2.3.1028: 차액은 **청구액을 원화로 환산한 값**과 비교한다. 종전엔 외화 숫자를
+     그대로 빼서 "$5,905 → ₩8,231,549" 가 "+₩8,225,644 더 지급" 으로 나왔다. */
+  const upd = function(){
+    if (!_billCmp) { diffEl.textContent='환율을 몰라 청구액과 비교할 수 없습니다'; diffEl.style.color='#b45309'; return; }
+    const v = Number(inp.value||0); const d = v - poAmt;
+    if (d===0){ diffEl.textContent = _bill.foreign ? '청구액 환산액과 동일' : '발주서 청구액과 동일'; diffEl.style.color='#94a3b8'; }
+    else { diffEl.textContent=(d>0?'+ ':'- ')+fmtWon(Math.abs(d))+(d>0?' 더 지급':' 덜 지급'); diffEl.style.color=d>0?'#dc2626':'#2563eb'; }
+  };
   if (inp){ inp.addEventListener('input', upd); upd(); try{ inp.focus(); inp.select(); }catch(_){} }
 }
 function _closeExpenseAmountOverride(){ const ov=document.getElementById('_expAmtOvOverlay'); if(ov) ov.remove(); }
@@ -46338,12 +46413,16 @@ function _poPaidAmtDrift(exp, newAmt) {
   try {
     const won = n => '\u20a9' + (Number(n) || 0).toLocaleString();
     const nm = exp.title || exp.vendor || exp.id;
+    /* v2.3.1028: newAmt 는 해외 PO 면 **외화**다(grandTotal × 비율). ₩ 를 붙이면
+       "$5,905" 가 "₩5,905" 로 찍혀, 장부와 수백만 원 어긋난 것처럼 보인다. */
+    const _nb = _expPoBilled(exp);
+    const poTxt = _nb.foreign ? _fmtForeign(newAmt, _nb.cur) : won(newAmt);
     console.warn('[PAID-LOCK] 지급 완료 건이라 금액을 바꾸지 않음 — ' + nm
-      + ' : 장부 ' + won(exp.amount) + ' / 발주서 ' + won(newAmt));
+      + ' : 장부 ' + won(exp.amount) + ' / 발주서 ' + poTxt);
     window._poAmtDrift = window._poAmtDrift || [];
     window._poAmtDrift.push({ id: exp.id, title: exp.title || '', paid: Number(exp.amount) || 0, po: Number(newAmt) || 0 });
     showNotif('\u26a0\ufe0f 이미 지급된 건이라 금액은 그대로 둡니다 — ' + nm
-      + ' (장부 ' + won(exp.amount) + ' / 발주서 ' + won(newAmt) + ')', 'warning');
+      + ' (장부 ' + won(exp.amount) + ' / 발주서 ' + poTxt + ')', 'warning');
   } catch (_) {}
 }
 function saveExpense() {
@@ -48717,9 +48796,12 @@ async function openPoApprovalDetail(orderId) {
        종전엔 '합계 (VAT 포함) ₩9,299,400' 바로 밑에 '잔금 (100%) ₩8,885,800' 이
        찍혀, 인쇄해 업체에 보내면 스스로 모순된 금액을 주장하는 문서가 됐다.
        (지출결의서 전표에는 같은 안내가 이미 있다 — 발주서 쪽만 빠져 있었다) */
-    const _adj = (exp && exp.amountManual && exp.poAmount != null
-        && Math.round(Number(exp.poAmount) || 0) !== Math.round(Number(r.amt) || 0))
-      ? `<div style="font-size:11px;color:#a16207;font-weight:600;margin-top:3px">\u21b3 발주서 청구액 ${fmtWon(Number(exp.poAmount) || 0)}`
+    /* v2.3.1028: 해외 PO 의 poAmount 는 외화다 — ₩ 를 붙이면 $5,905 가 ₩5,905 로
+       **인쇄되어 업체에 나간다.** 제 단위로 적고, 비교는 원화끼리 한다. */
+    const _bill = exp ? _expPoBilled(exp) : null;
+    const _adj = (exp && exp.amountManual && exp.poAmount != null && _bill
+        && Math.round(_bill.foreign ? _bill.krw : _bill.raw) !== Math.round(Number(r.amt) || 0))
+      ? `<div style="font-size:11px;color:#a16207;font-weight:600;margin-top:3px">\u21b3 발주서 청구액 ${_expBilledTxt(_bill)}${_bill.foreign && _bill.krw > 0 ? ` (≈ ${fmtWon(_bill.krw)})` : ''}`
         + (exp.amountReason ? ` \u00b7 ${String(exp.amountReason).replace(/&/g, '&amp;').replace(/</g, '&lt;')}` : '')
         + `</div>`
       : '';
@@ -49031,9 +49113,12 @@ async function openPoApprovalPage(orderId) {
        종전엔 '합계 (VAT 포함) ₩9,299,400' 바로 밑에 '잔금 (100%) ₩8,885,800' 이
        찍혀, 인쇄해 업체에 보내면 스스로 모순된 금액을 주장하는 문서가 됐다.
        (지출결의서 전표에는 같은 안내가 이미 있다 — 발주서 쪽만 빠져 있었다) */
-    const _adj = (exp && exp.amountManual && exp.poAmount != null
-        && Math.round(Number(exp.poAmount) || 0) !== Math.round(Number(r.amt) || 0))
-      ? `<div style="font-size:11px;color:#a16207;font-weight:600;margin-top:3px">\u21b3 발주서 청구액 ${fmtWon(Number(exp.poAmount) || 0)}`
+    /* v2.3.1028: 해외 PO 의 poAmount 는 외화다 — ₩ 를 붙이면 $5,905 가 ₩5,905 로
+       **인쇄되어 업체에 나간다.** 제 단위로 적고, 비교는 원화끼리 한다. */
+    const _bill = exp ? _expPoBilled(exp) : null;
+    const _adj = (exp && exp.amountManual && exp.poAmount != null && _bill
+        && Math.round(_bill.foreign ? _bill.krw : _bill.raw) !== Math.round(Number(r.amt) || 0))
+      ? `<div style="font-size:11px;color:#a16207;font-weight:600;margin-top:3px">\u21b3 발주서 청구액 ${_expBilledTxt(_bill)}${_bill.foreign && _bill.krw > 0 ? ` (≈ ${fmtWon(_bill.krw)})` : ''}`
         + (exp.amountReason ? ` \u00b7 ${String(exp.amountReason).replace(/&/g, '&amp;').replace(/</g, '&lt;')}` : '')
         + `</div>`
       : '';
