@@ -194,15 +194,90 @@ function _hsaThumbHtml(r, h) {
     + _hsaEsc(r.channel || '방송') + '</div>';
 }
 
-function _hsaCardHtml(r, open) {
-  var c = _hsaColor(r.channel);
+/* 🚨 한 레코드 = 한 '분석' 이라 같은 방송이 여러 줄이 된다. 그대로 늘어놓으면
+   썸네일·제품·가격·판매수량이 똑같아 '왜 똑같은 게 두 개냐' 로 읽힌다
+   (사용자 신고 2026-12-30, 롯데 1차 방송의 11/10·12/30 분석 두 건).
+   → 화면에서는 방송 하나에 카드 하나로 묶고, 그 안에 분석을 줄로 늘어놓는다.
+   데이터는 그대로다 — 묶는 것은 보기뿐이다. */
+function _hsaBcKey(r) {
+  return [r.kind || 'own', r.channel || '', r.brand || '', r.round || '',
+          r.airDate || '', r.airTime || '']
+    .map(function (s) { return String(s).trim(); }).join('|');
+}
+
+/* rows 는 이미 방송일 역순 → 분석일 역순이라, head 가 그 방송의 최신 분석이 된다 */
+function _hsaGroupBroadcasts(rows) {
+  var out = [], seen = {};
+  rows.forEach(function (r) {
+    var k = _hsaBcKey(r);
+    if (!seen[k]) { seen[k] = { key: k, head: r, items: [] }; out.push(seen[k]); }
+    seen[k].items.push(r);
+  });
+  return out;
+}
+
+/* 영상은 방송에 딸린 것이라 분석 전체에서 모아 한 번만 보여 준다(주소로 중복 제거) */
+function _hsaBcVideos(g) {
+  var out = [], seen = {};
+  g.items.forEach(function (x) {
+    (Array.isArray(x.videos) ? x.videos : []).forEach(function (v) {
+      var u = _hsaUrl(v && v.url); if (!u || seen[u]) return;
+      seen[u] = 1; out.push({ name: (v && v.name) || '영상', url: u, size: v && v.size });
+    });
+    var vu = _hsaUrl(x.videoUrl);
+    if (vu && !seen[vu]) { seen[vu] = 1; out.push({ name: '방송 다시 보기', url: vu }); }
+  });
+  return out;
+}
+
+/* 분석 한 줄 — 누르면 그 분석의 상세가 펴진다 */
+function _hsaAnaRowHtml(r, c, open) {
   var gap = _hsaGapDays(r.airDate, r.analyzedAt);
-  var vid = _hsaUrl(r.videoUrl) || (Array.isArray(r.videos) && r.videos.length ? _hsaUrl(r.videos[0].url) : '');
+  var docs = (Array.isArray(r.docs) ? r.docs : []).filter(function (d) { return _hsaUrl(d && d.url); });
+  return '<div style="border-top:1px solid #f1f5f9">'
+    + '<div onclick="window._hsaPick(&quot;' + _hsaSafeId(r.id) + '&quot;)" '
+      + 'style="display:flex;gap:10px;align-items:flex-start;padding:11px 14px;cursor:pointer;'
+      + (open ? 'background:#fbfcfe' : '') + '">'
+      + '<div style="flex:0 0 auto;font-size:15px;line-height:1.45;color:'
+        + (open ? c : '#94a3b8') + '">' + (open ? '▾' : '▸') + '</div>'
+      + '<div style="flex:1 1 auto;min-width:0">'
+        + '<div style="font-size:14px;font-weight:800;color:#0f172a;line-height:1.4;'
+          + 'white-space:pre-wrap;word-break:break-word">' + _hsaEsc(r.title || '(제목 없음)') + '</div>'
+        + '<div style="margin-top:3px;font-size:12px;color:#475569">'
+          + '<b style="color:#0f172a">📊 분석</b> ' + _hsaEsc(_hsaDate(r.analyzedAt))
+          + (gap != null ? ' <span style="color:#94a3b8">(+' + _hsaNum(gap) + '일)</span>' : '')
+        + '</div>'
+      + '</div>'
+      /* 🚨 줄 전체가 눌리므로 버튼은 전파를 끊는다 */
+      + '<button type="button" onclick="event.stopPropagation();window._hsaOpenEdit(&quot;'
+        + _hsaSafeId(r.id) + '&quot;)" '
+        + 'style="flex:0 0 auto;background:#fff;color:#64748b;border:1px solid #e2e8f0;font-size:11.5px;'
+        + 'font-weight:700;padding:5px 11px;border-radius:8px;cursor:pointer">✏️ 수정</button>'
+    + '</div>'
+    + (docs.length ? '<div style="display:flex;gap:7px;flex-wrap:wrap;padding:0 14px 11px 38px">'
+        + docs.map(function (d) {
+            return '<a href="' + _hsaAttr(_hsaUrl(d.url)) + '" target="_blank" rel="noopener" '
+              + 'style="text-decoration:none;background:#fff;color:#334155;border:1px solid #cbd5e1;'
+              + 'font-size:11.5px;font-weight:700;padding:5px 11px;border-radius:8px">📊 '
+              + _hsaEsc(d.name || '분석 자료') + '</a>';
+          }).join('')
+      + '</div>' : '')
+    + (open ? _hsaDetailHtml(r) : '')
+    + '</div>';
+}
+
+/* 방송 하나 = 카드 하나 */
+function _hsaCardHtml(g, selId) {
+  var r = g.head;
+  var c = _hsaColor(r.channel);
+  var open = g.items.some(function (x) { return String(x.id) === String(selId); });
+  var vids = _hsaBcVideos(g);
+  var many = g.items.length > 1;
+
   return '<div style="border:1px solid ' + (open ? c : '#e2e8f0') + ';border-radius:14px;background:#fff;'
       + 'box-shadow:0 1px 3px rgba(15,23,42,.06);overflow:hidden">'
-    /* ── 머리: 썸네일 + 요약 ───────────────────────────────── */
-    + '<div onclick="window._hsaPick(&quot;' + _hsaSafeId(r.id) + '&quot;)" '
-      + 'style="display:flex;gap:14px;padding:14px;cursor:pointer;align-items:flex-start">'
+    /* ── 방송 (한 번만) ────────────────────────────────────── */
+    + '<div style="display:flex;gap:14px;padding:14px">'
       + '<div style="flex:0 0 212px;max-width:212px">' + _hsaThumbHtml(r, 120) + '</div>'
       + '<div style="flex:1 1 auto;min-width:0">'
         + '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px">'
@@ -212,42 +287,45 @@ function _hsaCardHtml(r, open) {
             + _hsaEsc(r.brand) + '</span>' : '')
           + (r.round ? '<span style="background:#fff7ed;color:#9a3412;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px">'
             + _hsaEsc(r.round) + '</span>' : '')
+          + (many ? '<span style="background:#eef2ff;color:#3730a3;font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px">'
+            + '분석 ' + _hsaNum(g.items.length) + '건</span>' : '')
         + '</div>'
-        + '<div style="font-size:15px;font-weight:800;color:#0f172a;line-height:1.35;margin-bottom:4px;'
-          + 'white-space:pre-wrap;word-break:break-word">' + _hsaEsc(r.title || '(제목 없음)') + '</div>'
-        + '<div style="font-size:12.5px;color:#64748b;margin-bottom:8px;white-space:pre-wrap;word-break:break-word">'
-          + _hsaEsc(r.product || '') + '</div>'
-        /* 🚨 사용자 지시: 방송한 날짜와 분석한 날짜를 둘 다 적는다 */
-        + '<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:#475569">'
-          + '<span><b style="color:#0f172a">📺 방송</b> ' + _hsaEsc(_hsaDate(r.airDate))
-            + (r.airTime ? ' ' + _hsaEsc(r.airTime) : '')
-            + (r.runMin ? ' · ' + _hsaNum(r.runMin) + '분' : '') + '</span>'
-          + '<span><b style="color:#0f172a">📊 분석</b> ' + _hsaEsc(_hsaDate(r.analyzedAt))
-            + (gap != null ? ' <span style="color:#94a3b8">(+' + _hsaNum(gap) + '일)</span>' : '') + '</span>'
+        /* 🚨 사용자 지시: 방송한 날짜를 적는다. 분석 날짜는 아래 분석 줄마다 적는다 */
+        + '<div style="font-size:13.5px;font-weight:800;color:#0f172a;margin-bottom:4px">'
+          + '📺 방송 ' + _hsaEsc(_hsaDate(r.airDate))
+          + (r.airTime ? ' <span style="font-weight:700;color:#475569">' + _hsaEsc(r.airTime) + '</span>' : '')
+          + (r.runMin ? ' <span style="font-weight:700;color:#94a3b8">· ' + _hsaNum(r.runMin) + '분</span>' : '')
         + '</div>'
+        + (r.product ? '<div style="font-size:12.5px;color:#64748b;line-height:1.5;'
+          + 'white-space:pre-wrap;word-break:break-word">' + _hsaEsc(r.product) + '</div>' : '')
         + ((r.price || r.sold) ? '<div style="margin-top:7px;font-size:12px;color:#475569">'
             + (r.price ? '<b style="color:#0f172a">' + _hsaWon(r.price) + '</b>' : '')
             + (r.price && r.sold ? ' · ' : '')
             + (r.sold ? _hsaNum(r.sold) + '세트' : '')
           + '</div>' : '')
+        + (vids.length ? '<div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:10px">'
+            + vids.map(function (v) {
+                return '<a href="' + _hsaAttr(v.url) + '" target="_blank" rel="noopener" '
+                  + 'style="text-decoration:none;background:' + c + ';color:#fff;font-size:11.5px;'
+                  + 'font-weight:800;padding:6px 12px;border-radius:8px">▶ ' + _hsaEsc(v.name)
+                  + (v.size ? ' <span style="font-weight:600;opacity:.8">' + _hsaEsc(v.size) + '</span>' : '')
+                  + '</a>';
+              }).join('')
+          + '</div>' : '')
       + '</div>'
-      + '<div style="flex:0 0 auto;color:#94a3b8;font-size:18px;line-height:1">' + (open ? '▾' : '▸') + '</div>'
     + '</div>'
-    /* ── 버튼 줄 ───────────────────────────────────────────── */
-    + '<div style="display:flex;gap:8px;flex-wrap:wrap;padding:0 14px 12px">'
-      + (vid ? '<a href="' + _hsaAttr(vid) + '" target="_blank" rel="noopener" '
-        + 'style="text-decoration:none;background:' + c + ';color:#fff;font-size:12px;font-weight:800;'
-        + 'padding:7px 13px;border-radius:9px">▶ 방송 다시 보기</a>' : '')
-      + (Array.isArray(r.docs) ? r.docs.filter(function (d) { return _hsaUrl(d && d.url); }).map(function (d) {
-          return '<a href="' + _hsaAttr(_hsaUrl(d.url)) + '" target="_blank" rel="noopener" '
-            + 'style="text-decoration:none;background:#fff;color:#334155;border:1px solid #cbd5e1;font-size:12px;'
-            + 'font-weight:700;padding:7px 13px;border-radius:9px">📊 ' + _hsaEsc(d.name || '분석 자료') + '</a>';
-        }).join('') : '')
-      + '<button type="button" onclick="window._hsaOpenEdit(&quot;' + _hsaSafeId(r.id) + '&quot;)" '
-        + 'style="margin-left:auto;background:#fff;color:#64748b;border:1px solid #e2e8f0;font-size:12px;'
-        + 'font-weight:700;padding:7px 13px;border-radius:9px;cursor:pointer">✏️ 수정</button>'
+    /* ── 이 방송의 분석들 ──────────────────────────────────── */
+    + '<div style="background:#f8fafc">'
+      + (many ? '<div style="padding:9px 14px 2px;font-size:11.5px;font-weight:800;color:#94a3b8;letter-spacing:.3px">'
+          + '이 방송의 분석 ' + _hsaNum(g.items.length) + '건 · 분석일 최신순</div>' : '')
+      + g.items.map(function (x) { return _hsaAnaRowHtml(x, c, String(x.id) === String(selId)); }).join('')
+      /* 같은 방송에 분석을 더할 때 방송 정보를 다시 적게 하면 키가 어긋나 안 묶인다 */
+      + '<div style="padding:9px 14px 11px;border-top:1px solid #f1f5f9">'
+        + '<button type="button" onclick="window._hsaOpenEdit(&quot;&quot;,&quot;' + _hsaSafeId(r.id) + '&quot;)" '
+          + 'style="background:#fff;color:#475569;border:1px dashed #cbd5e1;font-size:11.5px;font-weight:700;'
+          + 'padding:6px 12px;border-radius:8px;cursor:pointer">+ 이 방송에 분석 추가</button>'
+      + '</div>'
     + '</div>'
-    + (open ? _hsaDetailHtml(r) : '')
     + '</div>';
 }
 
@@ -259,7 +337,6 @@ function _hsaListBlock(items) {
 function _hsaDetailHtml(r) {
   var find = (Array.isArray(r.findings) ? r.findings : []).filter(Boolean);
   var act = (Array.isArray(r.actions) ? r.actions : []).filter(Boolean);
-  var vids = (Array.isArray(r.videos) ? r.videos : []).filter(function (v) { return v && _hsaUrl(v.url); });
   var h = '<div style="border-top:1px dashed #e2e8f0;padding:14px;background:#fbfcfe">';
   if (r.summary) {
     h += '<div style="font-size:13px;color:#0f172a;line-height:1.65;white-space:pre-wrap;word-break:break-word;'
@@ -275,19 +352,6 @@ function _hsaDetailHtml(r) {
     h += '<div style="margin-bottom:12px">'
       + '<div style="font-size:12.5px;font-weight:800;color:#0d6ebd;margin-bottom:6px">🎯 다음 방송에 적용할 것</div>'
       + '<ul style="margin:0;padding-left:18px;font-size:12.5px;color:#334155">' + _hsaListBlock(act) + '</ul></div>';
-  }
-  if (vids.length) {
-    h += '<div style="margin-bottom:12px">'
-      + '<div style="font-size:12.5px;font-weight:800;color:#334155;margin-bottom:6px">🎬 영상 (구글 드라이브)</div>'
-      + '<div style="display:flex;gap:7px;flex-wrap:wrap">'
-      + vids.map(function (v) {
-          return '<a href="' + _hsaAttr(_hsaUrl(v.url)) + '" target="_blank" rel="noopener" '
-            + 'style="text-decoration:none;background:#fff;color:#334155;border:1px solid #cbd5e1;font-size:12px;'
-            + 'font-weight:700;padding:6px 12px;border-radius:8px">▶ ' + _hsaEsc(v.name || '영상')
-            + (v.size ? ' <span style="color:#94a3b8;font-weight:600">' + _hsaEsc(v.size) + '</span>' : '')
-            + '</a>';
-        }).join('')
-      + '</div></div>';
   }
   if (r.note) {
     h += '<div style="font-size:12px;color:#64748b;line-height:1.6;white-space:pre-wrap;word-break:break-word">'
@@ -331,21 +395,24 @@ function renderHsAnalysisPage() {
       + '아직 ' + _hsaEsc(tab.label) + ' 분석이 없습니다.<br>'
       + '<span style="font-size:12px">오른쪽 위 <b>+ 분석 추가</b> 로 넣습니다.</span></div>';
   } else {
-    /* 방송 연·월로 묶어 '날짜별' 로 읽히게 한다 */
+    /* 방송 단위로 묶은 뒤, 방송 연·월로 다시 묶어 '날짜별' 로 읽히게 한다 */
+    var bcs = _hsaGroupBroadcasts(rows);
     var groups = [], seen = {};
-    rows.forEach(function (r) {
-      var ym = String(r.airDate || '').slice(0, 7) || '날짜 미상';
+    bcs.forEach(function (b) {
+      var ym = String(b.head.airDate || '').slice(0, 7) || '날짜 미상';
       if (!seen[ym]) { seen[ym] = []; groups.push({ ym: ym, items: seen[ym] }); }
-      seen[ym].push(r);
+      seen[ym].push(b);
     });
     body = groups.map(function (g) {
       var lbl = /^\d{4}-\d{2}$/.test(g.ym)
         ? (g.ym.slice(0, 4) + '년 ' + Number(g.ym.slice(5, 7)) + '월') : g.ym;
+      var na = g.items.reduce(function (s, b) { return s + b.items.length; }, 0);
       return '<div style="margin-bottom:10px">'
         + '<div style="font-size:12.5px;font-weight:800;color:#94a3b8;letter-spacing:.3px;margin:4px 0 8px">'
-          + _hsaEsc(lbl) + ' <span style="font-weight:700;opacity:.8">· ' + _hsaNum(g.items.length) + '건</span></div>'
+          + _hsaEsc(lbl) + ' <span style="font-weight:700;opacity:.8">· 방송 ' + _hsaNum(g.items.length) + '건'
+          + (na > g.items.length ? ' · 분석 ' + _hsaNum(na) + '건' : '') + '</span></div>'
         + '<div style="display:flex;flex-direction:column;gap:10px">'
-        + g.items.map(function (r) { return _hsaCardHtml(r, H.sel === r.id); }).join('')
+        + g.items.map(function (b) { return _hsaCardHtml(b, H.sel); }).join('')
         + '</div></div>';
     }).join('');
   }
@@ -387,11 +454,21 @@ function _hsaArea(label, id, val, ph, rows, hint) {
     + '</label>';
 }
 
-window._hsaOpenEdit = function (id) {
+window._hsaOpenEdit = function (id, seedId) {
   if (typeof requireWrite === 'function' && !requireWrite()) return;
   var H = window._HSA;
   var r = (H.list || []).filter(function (x) { return x && String(x.id) === String(id); })[0] || null;
   var isNew = !r;
+  /* 같은 방송에 분석을 더하는 길 — 방송 정보를 손으로 다시 적게 하면
+     _hsaBcKey 가 어긋나 카드가 둘로 갈린다. 물려주고 분석 칸만 비운다. */
+  if (!r && seedId) {
+    var s = (H.list || []).filter(function (x) { return x && String(x.id) === String(seedId); })[0];
+    if (s) r = { kind: s.kind || 'own', channel: s.channel, brand: s.brand, round: s.round,
+                 airDate: s.airDate, airTime: s.airTime, runMin: s.runMin,
+                 price: s.price, sold: s.sold, product: s.product,
+                 thumb: s.thumb, videos: s.videos, videoUrl: s.videoUrl,
+                 analyzedAt: _hsaToday() };
+  }
   r = r || { kind: H.kind, airDate: '', analyzedAt: _hsaToday() };
   _hsaCloseEdit();
 
