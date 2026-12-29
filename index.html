@@ -6580,7 +6580,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.1029';
+const ERP_VERSION = 'v2.3.1030';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -46290,10 +46290,14 @@ function _openExpenseAmountOverride(expId){
   _closeExpenseAmountOverride();
   const ov = document.createElement('div');
   ov.id = '_expAmtOvOverlay';
+  /* v2.3.1030: 저장할 때 쓰려고 **화면에 떠 있는 환율**을 여기 적어 둔다.
+     사람이 그 숫자를 보고 금액을 정하므로, 그때 환율이 곧 그 결정의 기준이다. */
+  ov.dataset.expId = String(expId);
+  ov.dataset.fxRate = String(_bill.foreign && _bill.rate > 0 ? _bill.rate : 0);
   ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:100000;display:flex;align-items:center;justify-content:center;padding:16px';
   ov.innerHTML = `<div style="background:#fff;border-radius:16px;padding:22px 24px;width:min(440px,94vw);box-shadow:0 20px 60px rgba(0,0,0,.3)" onclick="event.stopPropagation()">
     <div style="font-size:16px;font-weight:800;color:#0f172a;margin-bottom:4px">💳 실지급 금액 수정</div>
-    <div style="font-size:12.5px;color:#64748b;margin-bottom:16px;line-height:1.5">발주서 청구액은 그대로 두고 <b>실제 지급할 금액만</b> 조정합니다.<br>(생산 완료 후 수량 변동 등으로 청구액과 지급액이 다를 때)</div>
+    <div style="font-size:12.5px;color:#64748b;margin-bottom:16px;line-height:1.5">발주서 청구액은 그대로 두고 <b>실제 지급할 금액만</b> 조정합니다.<br>(생산 완료 후 수량 변동 등으로 청구액과 지급액이 다를 때)${_bill.foreign && _bill.rate > 0 ? '<br>저장하면 <b>지금 환율</b>이 함께 기록됩니다 — 나중에 환율이 변해도 이 차액은 그대로입니다.' : ''}</div>
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:12px">
       <span style="font-size:13px;color:#475569;padding-top:1px">발주서 청구액</span>
       <span style="text-align:right">
@@ -46345,6 +46349,17 @@ async function _saveExpenseAmountOverride(expId){
   const reasonEl = document.getElementById('_expAmtOvReason');
   e.amountReason = ((reasonEl&&reasonEl.value)||'').trim();
   e.amount = v;
+  /* v2.3.1030: 손으로 고친 금액에는 **그때 쓰던 환율**을 같이 남긴다.
+     안 남기면 나중에 오늘 환율로 되환산해 비교하게 되어, 아무도 손대지 않았는데
+     차액이 환율 변동만큼 흔들린다 — 실제로 Jieting 건이 ₩326,873 차이로 보였다
+     (2026-12-30). 사람이 보고 정한 그 환율을 기준으로 굳혀 둔다.
+     ⚠ 실지급÷청구액(= 암시 환율)을 적으면 안 된다. 그러면 차액이 늘 0 이 되어
+     "청구액보다 더/덜 지급했다" 는 사실 자체가 지워진다. */
+  try {
+    var _ovEl = document.getElementById('_expAmtOvOverlay');
+    var _ovFx = Number(_ovEl && _ovEl.dataset ? _ovEl.dataset.fxRate : 0) || 0;
+    if (_ovFx > 0) e.fxRate = _ovFx;   // 원화 청구액이면 0 이라 건드리지 않는다
+  } catch (_) {}
   e.amountManual = true;
   e.updatedAt = Date.now();
   // v2.3.893: 전용 shared 문서에도 박는다 — 낡은 사본을 든 브라우저가 덮어써도 로드 후 복원된다
