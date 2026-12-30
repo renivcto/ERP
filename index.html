@@ -14,7 +14,7 @@
 <script src="shared/margin-analysis.js"></script>
 <!-- v2.3.741: 광고비 KPI 카드 8개 — 임원용·직원용이 함께 읽는 한 벌 -->
 <script src="shared/ads-kpi.js"></script>
-<script src="shared/meta-ads.js?v=878"></script><script src="shared/competitor-ads.js?v=881"></script><script src="shared/google-ads.js?v=878"></script><script src="shared/hs-broadcast.js?v=958"></script><script src="shared/hs-analysis.js?v=1032"></script><script src="shared/ig-auto.js?v=1015"></script><!-- v2.3.961: SNS 관리 > 인스타그램 자동화 (화면만. API·토큰은 서버) --><!-- v2.3.912: 홈쇼핑 방송 기록 (서버가 Firestore 에 쓴 결과만 읽는다) --><!-- v2.3.877: 구글 광고 + 구글 다른 회사 광고 분석 --><!-- v2.3.873: 다른 회사 광고 분석 (매일 아침 분석 결과를 Firestore 에서 읽기만) --><!-- v2.3.851: 메타 광고 일일 리포트 (서버가 Firestore 에 쓴 결과만 읽는다) -->
+<script src="shared/meta-ads.js?v=878"></script><script src="shared/competitor-ads.js?v=881"></script><script src="shared/google-ads.js?v=878"></script><script src="shared/hs-broadcast.js?v=958"></script><script src="shared/hs-analysis.js?v=1033"></script><script src="shared/ig-auto.js?v=1015"></script><!-- v2.3.961: SNS 관리 > 인스타그램 자동화 (화면만. API·토큰은 서버) --><!-- v2.3.912: 홈쇼핑 방송 기록 (서버가 Firestore 에 쓴 결과만 읽는다) --><!-- v2.3.877: 구글 광고 + 구글 다른 회사 광고 분석 --><!-- v2.3.873: 다른 회사 광고 분석 (매일 아침 분석 결과를 Firestore 에서 읽기만) --><!-- v2.3.851: 메타 광고 일일 리포트 (서버가 Firestore 에 쓴 결과만 읽는다) -->
 <!-- Firebase -->
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
@@ -6586,7 +6586,7 @@ EXP YYYYMMDD 까지</textarea></div>
 // ═══════════════════════════════════════════════════════
 // DATA STORE — v1.2.4 (2026-04-13)
 // ═══════════════════════════════════════════════════════
-const ERP_VERSION = 'v2.3.1032';
+const ERP_VERSION = 'v2.3.1033';
 // v1.9.769: 정적 loader 의 timer 시작 (script 가 파싱 시작 시점)
 try {
   if (!window._loaderStartTime) {
@@ -10492,6 +10492,8 @@ const DEFAULT_DB = {
   feedPosts: [],
   appSettings: {
     slackWebhookUrl: '',
+    slackHsaWebhookUrl: '',      // v2.3.1033: 홈쇼핑 분석 요청 → #홈쇼핑분석 (Greg 멘션)
+    slackHsaEnabled: false,      // v2.3.1033
     slackDriveWebhookUrl: '',
     slackDriveEnabled: false,
     slackBoardWebhookUrl: '',
@@ -66378,7 +66380,7 @@ function initERPWhenReady() {
         const mergedSettings = {};
         // string 필드: 비어있지 않은 값 우선 (Firestore > localStorage, 둘 다 있으면 Firestore)
         // v2.3.18: slackDriveWebhookUrl 추가 / v2.3.23: slackBoardWebhookUrl 추가
-        const strKeys = ['slackWebhookUrl','geminiApiKey','slackDriveWebhookUrl','slackBoardWebhookUrl','slackDigestWebhookUrl','slackTaxWebhookUrl','slackDigestTime','slackBoardRelayUrl','slackBoardRelaySecret','slackApprovalRelayUrl','slackApprovalRelaySecret'];  // v2.3.173: board relay / v2.3.205: approval relay 추가
+        const strKeys = ['slackWebhookUrl','geminiApiKey','slackHsaWebhookUrl','slackDriveWebhookUrl','slackBoardWebhookUrl','slackDigestWebhookUrl','slackTaxWebhookUrl','slackDigestTime','slackBoardRelayUrl','slackBoardRelaySecret','slackApprovalRelayUrl','slackApprovalRelaySecret'];  // v2.3.173: board relay / v2.3.205: approval relay 추가
         strKeys.forEach(k => {
           const fs = (typeof fsS[k] === 'string' && fsS[k].trim()) ? fsS[k] : '';
           const lc = (typeof lcS[k] === 'string' && lcS[k].trim()) ? lcS[k] : '';
@@ -66386,7 +66388,7 @@ function initERPWhenReady() {
         });
         // boolean/number 필드: Firestore 우선
         // v2.3.18: slackDriveEnabled 추가 / v2.3.23: slackBoardEnabled 추가
-        ['slackEnabled','slackDriveEnabled','slackBoardEnabled','slackDigestEnabled','slackApprovalEnabled'].forEach(k => {  // v2.3.126: ops / v2.3.205: approval 추가
+        ['slackEnabled','slackDriveEnabled','slackBoardEnabled','slackDigestEnabled','slackApprovalEnabled','slackHsaEnabled'].forEach(k => {  // v2.3.126: ops / v2.3.205: approval 추가
           mergedSettings[k] = (fsS[k] !== undefined) ? !!fsS[k] : (lcS[k] !== undefined ? !!lcS[k] : false);
         });
         ['lastWebhookTestAt'].forEach(k => {
@@ -66411,7 +66413,7 @@ function initERPWhenReady() {
           const _lApp = (localDB && localDB.appSettings) || {}, _fApp = (firestoreDB && firestoreDB.appSettings) || {};
           const _lts = Number(_lApp.slackCfgTs) || 0, _fts = Number(_fApp.slackCfgTs) || 0;
           if (_fts > _lts) {
-            ['slackWebhookUrl','slackEnabled','slackDriveWebhookUrl','slackDriveEnabled','slackBoardWebhookUrl','slackBoardEnabled','slackDigestWebhookUrl','slackDigestEnabled','slackTaxWebhookUrl','slackTaxEnabled','slackDigestTime','slackBoardRelayUrl','slackBoardRelaySecret','slackApprovalRelayUrl','slackApprovalRelaySecret','slackApprovalEnabled','slackCfgTs'].forEach(k => { if (k in _fApp) merged.appSettings[k] = _fApp[k]; });
+            ['slackWebhookUrl','slackEnabled','slackDriveWebhookUrl','slackDriveEnabled','slackBoardWebhookUrl','slackBoardEnabled','slackDigestWebhookUrl','slackDigestEnabled','slackTaxWebhookUrl','slackTaxEnabled','slackHsaWebhookUrl','slackHsaEnabled','slackDigestTime','slackBoardRelayUrl','slackBoardRelaySecret','slackApprovalRelayUrl','slackApprovalRelaySecret','slackApprovalEnabled','slackCfgTs'].forEach(k => { if (k in _fApp) merged.appSettings[k] = _fApp[k]; });
             console.warn('🔔 [SLACK CFG] 서버 설정이 더 최신(slackCfgTs) — 슬랙 알림 설정을 서버값으로 채택');
           }
         } catch(_){}

@@ -324,8 +324,362 @@ function _hsaCardHtml(g, selId) {
         + '<button type="button" onclick="window._hsaOpenEdit(&quot;&quot;,&quot;' + _hsaSafeId(r.id) + '&quot;)" '
           + 'style="background:#fff;color:#475569;border:1px dashed #cbd5e1;font-size:11.5px;font-weight:700;'
           + 'padding:6px 12px;border-radius:8px;cursor:pointer">+ 이 방송에 분석 추가</button>'
+        /* 벤치마크 방송만 — 작업표 띠 또는 'Greg 에게 분석 요청' 버튼 */
+        + _hsaJobBandHtml(r)
       + '</div>'
     + '</div>'
+    + '</div>';
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   벤치마크 방송 분석 요청 (v2.3.1033)
+
+   뮤즈가 벤치마크 방송 영상을 올리면 → 작업표가 걸리고 슬랙으로 Greg 를 부른다
+   → 이 PC 의 스케줄 세션이 집어 가 녹취·분석하고 **새 '분석' 레코드로 더한다.**
+
+   🚨 사람(뮤즈·임원)과 에이전트가 같은 `shared/hsa_list` 를 쓴다 → 반드시 트랜잭션.
+      통째로 덮으면 그 사이 들어온 분석이 사라진다(igPlans 와 같은 함정).
+   🚨 덮어쓰지 않고 **더한다.** 뮤즈가 올린 분석은 그대로 두고 Greg 분석이 한 줄
+      더 붙는다 — 방송 하나 = 카드 하나 구조(v2.3.1032)가 그걸 전제로 한다.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+var HSA_JOB_STALE_MS = 40 * 60 * 1000;      /* running 이 40분 넘으면 죽은 작업 */
+var HSA_GREG_UID = 'U0BNQ4F0N9L';           /* 슬랙 Greg — 원시 멘션이어야 깨운다 */
+
+function _hsaFs() {
+  var db = window._firebaseDb, docF = window._firestoreDoc;
+  var getFn = window._firestoreGetDocFromServer || window._firestoreGetDoc;
+  var setFn = window._firestoreSetDoc;
+  if (!db || !docF || !getFn || !setFn) throw new Error('Firestore 준비 안 됨');
+  return { db: db, docF: docF, getFn: getFn, setFn: setFn, txFn: window._firestoreRunTransaction };
+}
+
+/* shared/hsa_list 를 트랜잭션으로 읽고-쓴다. mutate(arr) 가 새 배열을 돌려준다. */
+async function _hsaMutate(mutate) {
+  var fs = _hsaFs();
+  var coll = 'shared';
+  try { if (typeof _sharedSettingCollection === 'function') coll = _sharedSettingCollection(HSA_KEY); } catch (_) {}
+  var ref = fs.docF(fs.db, coll, HSA_KEY);
+  var read = function (snap) {
+    var v = (snap && snap.exists && snap.exists()) ? snap.data().value : null;
+    if (typeof v === 'string') { try { v = JSON.parse(v); } catch (_) { v = null; } }
+    return Array.isArray(v) ? v : [];
+  };
+  var next;
+  if (typeof fs.txFn === 'function') {
+    next = await fs.txFn(fs.db, async function (tx) {
+      var cur = read(await tx.get(ref));
+      var out = mutate(cur.slice());
+      if (!Array.isArray(out)) throw new Error('mutate 가 배열을 돌려주지 않았다');
+      tx.set(ref, { value: JSON.stringify(out) }, { merge: true });
+      return out;
+    });
+  } else {
+    /* 트랜잭션이 없으면 읽고-쓰기 (단독 사용 시점에만 일어난다) */
+    var cur0 = read(await fs.getFn(ref));
+    next = mutate(cur0.slice());
+    if (!Array.isArray(next)) throw new Error('mutate 가 배열을 돌려주지 않았다');
+    await fs.setFn(ref, { value: JSON.stringify(next) }, { merge: true });
+  }
+  window._HSA.list = next;
+  window._HSA.loaded = true;
+  try { localStorage.setItem('reniv_shared_' + HSA_KEY, JSON.stringify(next)); } catch (_) {}
+  return next;
+}
+
+function _hsaHasVideo(r) {
+  if (!r) return false;
+  if (_hsaUrl(r.videoUrl)) return true;
+  return (Array.isArray(r.videos) ? r.videos : []).some(function (v) { return !!_hsaUrl(v && v.url); });
+}
+/* 분 단위 판매량이 있어야 멘트×판매 그래프가 그려진다 — GS샵만 공개한다.
+   롯데·CJ·현대는 비공개라 멘트·구성 분석까지만 된다. */
+function _hsaSalesOpen(r) { return String((r && r.channel) || '').trim() === 'GS샵'; }
+
+/* 🚨 집어 갈 수 있는지는 이 함수 하나에서만 판단한다 — Queue 와 Claim 이 같은
+   조건을 봐야 한다. 어긋나면 목록엔 뜨는데 잠기지 않아 매번 집었다 놨다 한다
+   (인스타 시안 쪽에서 실제로 겪었다). */
+function _hsaJobTakeable(r, nowMs) {
+  if (!r || r.kind !== 'other') return false;
+  var j = r.analyzeJob; if (!j) return false;
+  if (!_hsaHasVideo(r)) return false;
+  if (j.status === 'queued') return true;
+  if (j.status === 'running') {
+    var t = Date.parse(j.claimedAt || '') || 0;
+    return t > 0 && (nowMs - t) > HSA_JOB_STALE_MS;   /* 죽은 작업만 되살린다 */
+  }
+  return false;
+}
+
+function _hsaBrief(r) {
+  var j = r.analyzeJob || {};
+  return {
+    id: r.id,
+    channel: r.channel || '', brand: r.brand || '', round: r.round || '',
+    airDate: r.airDate || '', airTime: r.airTime || '', runMin: r.runMin || 0,
+    product: r.product || '', price: r.price || 0, sold: r.sold || 0,
+    thumb: r.thumb || '',
+    videos: _hsaBcVideos({ items: [r] }),
+    docs: (Array.isArray(r.docs) ? r.docs : []).map(function (d) {
+      return { name: (d && d.name) || '자료', url: _hsaUrl(d && d.url) };
+    }).filter(function (d) { return !!d.url; }),
+    /* 이미 올라와 있는 분석(뮤즈 등) — 덮지 말고 참고만 한다 */
+    priorAnalysis: (window._HSA.list || []).filter(function (x) {
+      return x && _hsaBcKey(x) === _hsaBcKey(r);
+    }).map(function (x) {
+      return { id: x.id, title: x.title || '', analyzedAt: x.analyzedAt || '', by: x.by || '',
+               summary: x.summary || '', findings: x.findings || [], actions: x.actions || [], note: x.note || '' };
+    }),
+    note: j.note || '',
+    /* 🚨 false 면 멘트×판매 그래프를 만들 수 없다 — 멘트·구성 분석까지만 한다 */
+    salesAvailable: _hsaSalesOpen(r),
+    hsbHint: _hsaSalesOpen(r) && r.airDate
+      ? 'gs-' + String(r.airDate).replace(/-/g, '') + '-' + String(r.airTime || '').replace(':', '')
+      : '',
+  };
+}
+
+/* ── 에이전트 창구 넷 — 전부 트랜잭션·멱등 ─────────────────────────── */
+
+/* 만들 것 목록(읽기). 잠그지 않는다. */
+window.hsaAnalyzeQueue = async function () {
+  await _hsaLoad(true);
+  var now = Date.now();
+  return (window._HSA.list || []).filter(function (r) { return _hsaJobTakeable(r, now); })
+    .map(function (r) { return _hsaBrief(r); });
+};
+
+/* queued → running. 겹쳐 돌아도 한 번만 집힌다. */
+window.hsaAnalyzeClaim = async function (id) {
+  var got = null, now = Date.now();
+  await _hsaMutate(function (arr) {
+    var i = arr.findIndex(function (x) { return x && String(x.id) === String(id); });
+    if (i < 0) return arr;
+    if (!_hsaJobTakeable(arr[i], now)) return arr;      /* 이미 다른 쪽이 집었다 */
+    var j = Object.assign({}, arr[i].analyzeJob, {
+      status: 'running', claimedAt: new Date().toISOString(), error: '',
+    });
+    arr[i] = Object.assign({}, arr[i], { analyzeJob: j });
+    got = _hsaBrief(arr[i]);
+    return arr;
+  });
+  return got;
+};
+
+/* 끝났다 — 새 '분석' 레코드를 **더한다**(기존 분석은 건드리지 않는다).
+   방송 칸은 원본에서 그대로 물려받아야 _hsaBcKey 가 맞아 한 카드에 묶인다. */
+window.hsaAnalyzeDone = async function (id, result) {
+  var res = result || {}, out = null;
+  await _hsaMutate(function (arr) {
+    var i = arr.findIndex(function (x) { return x && String(x.id) === String(id); });
+    if (i < 0) return arr;
+    var src = arr[i], j = src.analyzeJob || {};
+    if (j.status === 'done' && j.resultId) {            /* 멱등 — 두 번 불러도 하나 */
+      out = { id: j.resultId, already: true };
+      return arr;
+    }
+    var nid = 'hsa-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+    var rec = {
+      id: nid, kind: 'other',
+      /* 방송 칸 — 손으로 다시 적으면 키가 어긋나 카드가 둘로 갈린다 */
+      channel: src.channel, brand: src.brand, round: src.round,
+      airDate: src.airDate, airTime: src.airTime, runMin: src.runMin,
+      price: src.price, sold: src.sold, product: src.product,
+      thumb: src.thumb, videos: src.videos, videoUrl: src.videoUrl,
+      /* 분석 칸 — 에이전트가 채운다 */
+      title: String(res.title || '').trim() || '방송 분석',
+      analyzedAt: String(res.analyzedAt || '').trim() || _hsaToday(),
+      summary: String(res.summary || ''),
+      findings: Array.isArray(res.findings) ? res.findings : [],
+      actions: Array.isArray(res.actions) ? res.actions : [],
+      docs: (Array.isArray(res.docs) ? res.docs : []).map(function (d) {
+        return { name: (d && d.name) || '자료', url: _hsaUrl(d && d.url) };
+      }).filter(function (d) { return !!d.url; }),
+      note: String(res.note || ''),
+      by: String(res.by || 'Greg'),
+      createdAt: new Date().toISOString(),
+    };
+    arr[i] = Object.assign({}, src, {
+      analyzeJob: Object.assign({}, j, {
+        status: 'done', doneAt: new Date().toISOString(), error: '', resultId: nid,
+      }),
+    });
+    arr.push(rec);
+    out = { id: nid, already: false };
+    return arr;
+  });
+  return out;
+};
+
+/* running → queued(재시도) 또는 error(사람에게). */
+window.hsaAnalyzeRelease = async function (id, err) {
+  var msg = String(err == null ? '' : err).slice(0, 500);
+  await _hsaMutate(function (arr) {
+    var i = arr.findIndex(function (x) { return x && String(x.id) === String(id); });
+    if (i < 0) return arr;
+    var j = arr[i].analyzeJob; if (!j || j.status !== 'running') return arr;
+    arr[i] = Object.assign({}, arr[i], {
+      analyzeJob: Object.assign({}, j, msg
+        ? { status: 'error', error: msg, doneAt: new Date().toISOString() }
+        : { status: 'queued', claimedAt: '', error: '' }),
+    });
+    return arr;
+  });
+  return true;
+};
+
+/* ── 슬랙으로 Greg 부르기 ──────────────────────────────────────────────
+   🚨 ERP 는 '알리기만' 한다. 실제 분석은 이 PC 의 스케줄 세션이 큐를 보고
+      한다 — 슬랙이 안 가도 파이프라인은 돈다(알림을 믿고 설계하지 않는다).
+   Greg 의 게이트웨이는 `SLACK_ALLOW_BOTS=mentions` 라 **원시 `<@U…>` 멘션**
+   이어야 깨어난다. `@Greg` 글자로 적으면 안 된다. */
+async function _hsaSlackAsk(r) {
+  try {
+    var s = (typeof DB !== 'undefined' && DB && DB.appSettings) || {};
+    if (!s.slackHsaEnabled) return false;
+    var url = (typeof _cleanWebhookUrl === 'function')
+      ? _cleanWebhookUrl(s.slackHsaWebhookUrl || '') : String(s.slackHsaWebhookUrl || '').trim();
+    if (!url) return false;
+    var vids = _hsaBcVideos({ items: [r] });
+    var lines = [
+      '<@' + HSA_GREG_UID + '> 벤치마크 방송 분석 요청이 들어왔습니다.',
+      '*' + (r.channel || '') + ' · ' + (r.brand || '') + '*'
+        + (r.round ? ' · ' + r.round : ''),
+      '방송 ' + _hsaDate(r.airDate) + (r.airTime ? ' ' + r.airTime : '')
+        + (r.runMin ? ' · ' + r.runMin + '분' : ''),
+    ];
+    if (r.product) lines.push('구성 ' + r.product);
+    vids.forEach(function (v) { lines.push('영상 <' + v.url + '|' + v.name + '>'); });
+    if (r.analyzeJob && r.analyzeJob.note) lines.push('요청 ' + r.analyzeJob.note);
+    lines.push(_hsaSalesOpen(r)
+      ? '_GS샵이라 분 단위 판매량이 있습니다 — 멘트×판매 그래프까지 가능합니다._'
+      : '_' + (r.channel || '이 방송사') + '는 판매 수량을 공개하지 않습니다 — 멘트·구성 분석까지입니다._');
+    var kind = (typeof _detectWebhookKind === 'function') ? _detectWebhookKind(url) : 'slack';
+    var body = (typeof _buildWebhookPayload === 'function')
+      ? _buildWebhookPayload(kind, 'test', { text: lines.join('\n') })
+      : { text: lines.join('\n') };
+    if (typeof _postWebhook === 'function') await _postWebhook(url, kind, body);
+    return true;
+  } catch (e) { console.warn('[HSA] 슬랙 알림 실패', e); return false; }
+}
+
+/* 분석 요청 걸기 — 버튼과 저장 경로가 같은 함수를 본다 */
+async function _hsaQueueJob(id, note, silent) {
+  var asked = null;
+  await _hsaMutate(function (arr) {
+    var i = arr.findIndex(function (x) { return x && String(x.id) === String(id); });
+    if (i < 0) return arr;
+    var j = arr[i].analyzeJob || {};
+    if (j.status === 'running') return arr;              /* 돌고 있는 걸 가로채지 않는다 */
+    var by = '';
+    try { by = (window.currentUser && (currentUser.name || currentUser.email)) || ''; } catch (_) {}
+    arr[i] = Object.assign({}, arr[i], {
+      analyzeJob: { status: 'queued', at: new Date().toISOString(), by: by,
+                    note: String(note || j.note || ''), claimedAt: '', error: '' },
+    });
+    asked = arr[i];
+    return arr;
+  });
+  if (asked) {
+    await _hsaSlackAsk(asked);
+    if (!silent && typeof showNotif === 'function') showNotif('Greg 에게 분석을 요청했습니다', 'success');
+  }
+  return !!asked;
+}
+
+window._hsaAnalyzeAsk = async function (id) {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  var r = (window._HSA.list || []).filter(function (x) { return x && String(x.id) === String(id); })[0];
+  if (!r) return;
+  if (!_hsaHasVideo(r)) {
+    if (typeof showNotif === 'function') showNotif('먼저 방송 영상 링크를 걸어 주세요', 'warning');
+    return;
+  }
+  var note = '';
+  try { note = window.prompt('Greg 에게 더 볼 것이 있으면 적어 주세요 (비워도 됩니다)', (r.analyzeJob && r.analyzeJob.note) || '') || ''; }
+  catch (_) { note = ''; }
+  await _hsaQueueJob(id, note, false);
+  renderHsAnalysisPage();
+};
+
+window._hsaAnalyzeCancel = async function (id) {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  await _hsaMutate(function (arr) {
+    var i = arr.findIndex(function (x) { return x && String(x.id) === String(id); });
+    if (i < 0) return arr;
+    var j = arr[i].analyzeJob;
+    if (!j || j.status === 'running') return arr;        /* 돌고 있으면 무르지 않는다 */
+    var n = Object.assign({}, arr[i]); delete n.analyzeJob;
+    arr[i] = n;
+    return arr;
+  });
+  renderHsAnalysisPage();
+};
+
+/* 분석 요청 알림을 보낼 슬랙 Webhook — 기능 화면에 둔다(세금계산서 쪽과 같은 결) */
+function _hsaSlackBtnHtml() {
+  var on = false;
+  try { on = !!(DB.appSettings && DB.appSettings.slackHsaEnabled && DB.appSettings.slackHsaWebhookUrl); } catch (_) {}
+  return '<button type="button" onclick="window._hsaSlackCfg()" title="분석 요청을 보낼 슬랙 채널" '
+    + 'style="background:#fff;color:' + (on ? '#15803d' : '#94a3b8') + ';border:1px solid '
+    + (on ? '#86efac' : '#e2e8f0') + ';font-size:12.5px;font-weight:700;padding:8px 12px;'
+    + 'border-radius:9px;cursor:pointer">' + (on ? '🔔 Greg 알림 켜짐' : '🔕 Greg 알림 꺼짐') + '</button>';
+}
+window._hsaSlackCfg = async function () {
+  if (typeof requireWrite === 'function' && !requireWrite()) return;
+  if (typeof DB === 'undefined' || !DB) return;
+  if (!DB.appSettings) DB.appSettings = {};
+  var cur = DB.appSettings.slackHsaWebhookUrl || '';
+  var v;
+  try {
+    v = window.prompt(
+      '분석 요청을 보낼 슬랙 Incoming Webhook URL\n'
+      + '· #홈쇼핑분석 채널로 만든 것을 넣습니다\n'
+      + '· 비우면 알림을 보내지 않습니다 (분석 자체는 그대로 돕니다)', cur);
+  } catch (_) { return; }
+  if (v === null || v === undefined) return;
+  v = String(v).trim();
+  if (v && typeof _cleanWebhookUrl === 'function') v = _cleanWebhookUrl(v);
+  if (v && !/^https?:\/\//i.test(v)) {
+    if (typeof showNotif === 'function') showNotif('http:// 또는 https:// 로 시작해야 합니다', 'warning');
+    return;
+  }
+  DB.appSettings.slackHsaWebhookUrl = v;
+  DB.appSettings.slackHsaEnabled = !!v;
+  DB.appSettings.slackCfgTs = Date.now();
+  try { saveData(); } catch (_) {}
+  if (typeof showNotif === 'function')
+    showNotif(v ? 'Greg 알림을 켰습니다' : 'Greg 알림을 껐습니다', 'success');
+  renderHsAnalysisPage();
+};
+
+/* 카드 아래 띠 — 벤치마크 방송에만 나온다 */
+var _HSA_JOB_UI = {
+  queued:  { bg: '#fff7ed', bd: '#fdba74', fg: '#9a3412', tx: '⏳ Greg 분석 대기' },
+  running: { bg: '#eff6ff', bd: '#93c5fd', fg: '#1e40af', tx: '🤖 Greg 분석 중' },
+  error:   { bg: '#fef2f2', bd: '#fca5a5', fg: '#991b1b', tx: '⚠️ 분석 실패' },
+};
+function _hsaJobBandHtml(r) {
+  if (!r || r.kind !== 'other') return '';
+  var j = r.analyzeJob;
+  if (!j || j.status === 'done') {
+    if (!_hsaHasVideo(r)) return '';
+    return '<button type="button" onclick="window._hsaAnalyzeAsk(&quot;' + _hsaSafeId(r.id) + '&quot;)" '
+      + 'style="background:#fff;color:#0d6ebd;border:1px dashed #93c5fd;font-size:11.5px;font-weight:700;'
+      + 'padding:6px 12px;border-radius:8px;cursor:pointer;margin-left:8px">🤖 Greg 에게 분석 요청</button>';
+  }
+  var u = _HSA_JOB_UI[j.status] || _HSA_JOB_UI.queued;
+  return '<div style="margin-top:9px;background:' + u.bg + ';border:1px solid ' + u.bd + ';border-radius:9px;'
+    + 'padding:8px 11px;font-size:11.5px;color:' + u.fg + ';font-weight:700;display:flex;gap:9px;'
+    + 'align-items:center;flex-wrap:wrap">'
+    + '<span>' + u.tx + '</span>'
+    + (j.note ? '<span style="font-weight:600;opacity:.85">· ' + _hsaEsc(j.note) + '</span>' : '')
+    + (j.error ? '<span style="font-weight:600;opacity:.85">· ' + _hsaEsc(j.error) + '</span>' : '')
+    + (j.status !== 'running'
+        ? '<button type="button" onclick="window._hsaAnalyzeCancel(&quot;' + _hsaSafeId(r.id) + '&quot;)" '
+          + 'style="margin-left:auto;background:transparent;border:0;color:' + u.fg + ';opacity:.75;'
+          + 'font-size:11px;font-weight:700;cursor:pointer;text-decoration:underline">요청 무르기</button>'
+        : '')
     + '</div>';
 }
 
@@ -380,8 +734,10 @@ function renderHsAnalysisPage() {
     + '<span style="font-size:12.5px;color:#64748b">' + _hsaEsc(tab.desc)
     + ' · 방송일 최신순</span>'
     /* 여러 사람이 같은 shared 문서를 고치므로 다시 읽을 길을 둔다 */
+    + '<span style="margin-left:auto"></span>'
+    + (H.kind === 'other' ? _hsaSlackBtnHtml() : '')
     + '<button type="button" onclick="window._hsaRefresh()" '
-      + 'style="margin-left:auto;background:#fff;color:#64748b;border:1px solid #e2e8f0;font-size:12.5px;'
+      + 'style="background:#fff;color:#64748b;border:1px solid #e2e8f0;font-size:12.5px;'
       + 'font-weight:700;padding:8px 12px;border-radius:9px;cursor:pointer">🔄 새로고침</button>'
     + '<button type="button" onclick="window._hsaOpenEdit(&quot;&quot;)" '
       + 'style="background:' + tab.color + ';color:#fff;border:0;font-size:12.5px;font-weight:800;'
@@ -650,6 +1006,7 @@ window._hsaSaveEdit = async function () {
       H.list[idx] = Object.assign({}, prev, rec, { updatedAt: new Date().toISOString() });
     }
   }
+  var isNewRec = idx < 0;
   if (idx < 0) {
     rec.id = 'hsa-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
     rec.createdAt = new Date().toISOString();
@@ -667,8 +1024,18 @@ window._hsaSaveEdit = async function () {
   }
   H.kind = rec.kind;
   _hsaCloseEdit();
+  /* 🚨 벤치마크 방송을 '새로' 올렸고 영상이 걸려 있으면 바로 Greg 에게 요청한다
+     (사용자 합의 2026-12-30: "방송영상을 업로드하면 슬랙에서 Greg에게 알림").
+     ⚠ 이미 있는 레코드를 고친 때는 걸지 않는다 — 저장할 때마다 다시 요청하면 안 된다.
+       그때는 카드의 [🤖 Greg 에게 분석 요청] 을 사람이 누른다. */
+  var asked = false;
+  if (isNewRec && rec.kind === 'other' && _hsaHasVideo(rec)) {
+    try { asked = await _hsaQueueJob(rec.id, '', true); }
+    catch (e) { console.warn('[HSA] 분석 요청 실패', e); }
+  }
   renderHsAnalysisPage();
-  if (typeof showNotif === 'function') showNotif('저장했습니다', 'success');
+  if (typeof showNotif === 'function')
+    showNotif(asked ? '저장했습니다 — Greg 에게 분석을 요청했습니다' : '저장했습니다', 'success');
 };
 
 window._hsaDelete = async function () {
